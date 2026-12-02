@@ -11,14 +11,16 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import html
+import re
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, MutableMapping
 import folium
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import streamlit.components.v1 as components
 from geopy.distance import geodesic
 from streamlit_folium import st_folium
 
@@ -29,6 +31,53 @@ from vision_module import assess_photo_quality
 
 
 PHOTOS_DIR = Path(__file__).resolve().parent / "broker_data" / "photos"
+broker_browser_geolocation = components.declare_component(
+    "ai_estate_broker_geolocation",
+    path=str(Path(__file__).resolve().parent / "components" / "geolocation"),
+)
+
+
+def _store_broker_pin(state: MutableMapping[str, Any], latitude: float, longitude: float) -> None:
+    latitude = float(latitude)
+    longitude = float(longitude)
+    if (
+        not np.isfinite(latitude)
+        or not np.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        raise ValueError("Latitude or longitude is outside the valid geographic range.")
+    state["broker_pin_lat"] = latitude
+    state["broker_pin_lon"] = longitude
+
+
+def _sync_broker_pin_from_coordinate_inputs(
+    state: MutableMapping[str, Any] | None = None,
+) -> None:
+    if state is None:
+        state = st.session_state
+    _store_broker_pin(
+        state,
+        state["broker_lat_input"],
+        state["broker_lon_input"],
+    )
+
+
+def _is_new_broker_map_click(
+    state: MutableMapping[str, Any],
+    latitude: float,
+    longitude: float,
+) -> bool:
+    click = (float(latitude), float(longitude))
+    if click == state.get("_broker_last_map_click"):
+        return False
+    state["_broker_last_map_click"] = click
+    return True
+
+
+def _city_key(value: str) -> str:
+    normalized = re.sub(r"[^a-z0-9]", "", value.casefold())
+    return {"bangalore": "bengaluru", "davanagere": "davangere"}.get(normalized, normalized)
 
 
 def _get_photo_bytes(photo_rel_path: str) -> bytes | None:
@@ -122,41 +171,85 @@ def _render_publish_form(
     current_broker: dict | None = None,
 ):
     """Render the interactive property submission form with Leaflet location & camera capture."""
-    st.subheader("1. 📸 Capture or Upload Property Photos")
-    st.caption("Take photos live on-site with your camera, or upload high-resolution property images. Our vision engine assesses clarity and lighting automatically.")
+    st.subheader("1. 📸 Live On-Site Camera & Property Photo Studio")
+    st.caption("Capture photos live on-site with your phone or laptop camera, or upload high-resolution images. Our vision engine assesses clarity and lighting automatically.")
 
-    photo_col1, photo_col2 = st.columns([1, 1])
+    if "broker_camera_gallery" not in st.session_state:
+        st.session_state.broker_camera_gallery = []
+
+    photo_col1, photo_col2 = st.columns([1.2, 1.0])
     
     with photo_col1:
-        camera_photo = st.camera_input("📸 Click Live Property Photo (Mobile / Laptop Camera)")
+        st.markdown("##### 📱 Live On-Site Camera Capture")
+        camera_scene = st.selectbox(
+            "Select Room / Scene Tag:",
+            ["Living Room", "Master Bedroom", "Modern Kitchen", "Bathroom", "Exterior Facade", "Balcony View", "Dining Area"],
+            key="broker_camera_scene_tag",
+        )
+        camera_photo = st.camera_input("📸 Click Live Property Photo (Mobile / Laptop Camera)", key="broker_live_camera_input")
+        
+        if camera_photo is not None:
+            c_add1, c_add2 = st.columns([1, 1])
+            with c_add1:
+                if st.button("➕ Add Camera Photo to Gallery", key="btn_add_camera_photo_to_gallery", type="primary", use_container_width=True):
+                    photo_bytes = camera_photo.getvalue()
+                    tag_clean = camera_scene.lower().replace(" ", "_")
+                    timestamp_str = datetime.now(timezone.utc).strftime("%H%M%S")
+                    new_item = {
+                        "filename": f"{tag_clean}_{timestamp_str}.jpg",
+                        "bytes": photo_bytes,
+                        "tag": camera_scene,
+                        "is_primary": len(st.session_state.broker_camera_gallery) == 0,
+                    }
+                    st.session_state.broker_camera_gallery.append(new_item)
+                    st.success(f"Added {camera_scene} photo to listing gallery!")
+                    st.rerun()
+            with c_add2:
+                if st.button("🗑️ Clear Live Camera", key="btn_clear_live_camera", use_container_width=True):
+                    st.rerun()
     
     with photo_col2:
+        st.markdown("##### 📁 Upload High-Res Property Files")
         uploaded_photos = st.file_uploader(
-            "📁 Or Upload Property Photos (Living, Bedroom, Kitchen, Exterior)",
+            "Upload Photos (Living, Bedroom, Kitchen, Exterior)",
             type=["jpg", "jpeg", "png", "webp"],
             accept_multiple_files=True,
             key="broker_file_uploader",
         )
+        if st.session_state.broker_camera_gallery:
+            if st.button("🗑️ Clear All Camera Photos", key="btn_clear_all_camera_gallery"):
+                st.session_state.broker_camera_gallery = []
+                st.rerun()
 
-    # Collect and preview photos
-    st_photos = []
+    # Collect all photos (both multi-shot camera gallery + live camera + file uploads)
+    st_photos = list(st.session_state.broker_camera_gallery)
+    
+    # If a live camera photo was taken but not yet added to gallery, include it as well
     if camera_photo is not None:
-        st_photos.append({"filename": "live_camera_capture.jpg", "bytes": camera_photo.getvalue(), "is_primary": True})
+        already_added = any(p.get("bytes") == camera_photo.getvalue() for p in st_photos)
+        if not already_added:
+            st_photos.append({
+                "filename": f"live_camera_{camera_scene.lower().replace(' ', '_')}.jpg",
+                "bytes": camera_photo.getvalue(),
+                "tag": camera_scene,
+                "is_primary": len(st_photos) == 0,
+            })
     
     if uploaded_photos:
         for idx, up in enumerate(uploaded_photos):
             st_photos.append({
                 "filename": up.name,
                 "bytes": up.getvalue(),
+                "tag": "Uploaded File",
                 "is_primary": (len(st_photos) == 0 and idx == 0),
             })
 
     if st_photos:
-        st.markdown(f"**{len(st_photos)} Photo(s) Attached for Inspection:**")
+        st.markdown(f"**{len(st_photos)} Photo(s) Attached for Inspection & Valuation:**")
         preview_cols = st.columns(min(len(st_photos), 4))
         for p_idx, p_data in enumerate(st_photos):
             with preview_cols[p_idx % 4]:
-                st.image(p_data["bytes"], caption=p_data["filename"], width="stretch")
+                st.image(p_data["bytes"], caption=f"{p_data.get('tag', 'Photo')}: {p_data['filename']}", width="stretch")
                 try:
                     q_res = assess_photo_quality(p_data["bytes"])
                     stars = q_res.get("stars", 4)
@@ -176,14 +269,36 @@ def _render_publish_form(
 
     loc_btn_col, search_addr_col = st.columns([1, 2])
     with loc_btn_col:
-        if st.button("📍 Use Current Location", key="broker_gps_btn", help="Snap to current device location coordinates"):
-            current_gps = st.session_state.get("last_gps_coords")
-            if current_gps and current_gps[0] is not None:
-                st.session_state.broker_pin_lat = float(current_gps[0])
-                st.session_state.broker_pin_lon = float(current_gps[1])
-                st.success(f"GPS locked: {st.session_state.broker_pin_lat:.4f}, {st.session_state.broker_pin_lon:.4f}")
-            else:
-                st.info("GPS not detected yet. Click on the Leaflet map below to select location.")
+        gps_data = broker_browser_geolocation(
+            key="broker_browser_geolocation",
+            default={"status": "idle"},
+        )
+        if isinstance(gps_data, dict) and gps_data.get("status") == "success":
+            request_id = gps_data.get("request_id")
+            if request_id != st.session_state.get("_broker_last_gps_request_id"):
+                st.session_state["_broker_last_gps_request_id"] = request_id
+                try:
+                    gps_lat = float(gps_data.get("latitude"))
+                    gps_lon = float(gps_data.get("longitude"))
+                except (TypeError, ValueError, OverflowError):
+                    st.error("The browser returned invalid GPS coordinates.")
+                else:
+                    if (
+                        np.isfinite(gps_lat)
+                        and np.isfinite(gps_lon)
+                        and -90 <= gps_lat <= 90
+                        and -180 <= gps_lon <= 180
+                    ):
+                        st.session_state.last_gps_coords = (gps_lat, gps_lon)
+                        _store_broker_pin(st.session_state, gps_lat, gps_lon)
+                        st.success(f"GPS locked: {gps_lat:.4f}, {gps_lon:.4f}")
+                    else:
+                        st.error("The browser returned coordinates outside the valid range.")
+        elif isinstance(gps_data, dict) and gps_data.get("status") == "error":
+            st.warning(
+                f"{gps_data.get('message', 'Location access failed')} "
+                "You can still select a location on the map."
+            )
 
     with search_addr_col:
         manual_search = st.text_input(
@@ -198,8 +313,7 @@ def _render_publish_form(
                 geo = Nominatim(user_agent="ai_estate_broker", timeout=6)
                 res = geo.geocode(manual_search)
                 if res:
-                    st.session_state.broker_pin_lat = float(res.latitude)
-                    st.session_state.broker_pin_lon = float(res.longitude)
+                    _store_broker_pin(st.session_state, res.latitude, res.longitude)
                     st.rerun()
                 else:
                     st.warning("Location not found. Please try another query or click the map directly.")
@@ -248,19 +362,36 @@ def _render_publish_form(
         click_lat = map_interaction["last_clicked"].get("lat")
         click_lon = map_interaction["last_clicked"].get("lng")
         if click_lat is not None and click_lon is not None:
-            if abs(click_lat - curr_lat) > 0.0001 or abs(click_lon - curr_lon) > 0.0001:
-                st.session_state.broker_pin_lat = float(click_lat)
-                st.session_state.broker_pin_lon = float(click_lon)
+            if _is_new_broker_map_click(st.session_state, click_lat, click_lon) and (
+                abs(click_lat - curr_lat) > 0.0001 or abs(click_lon - curr_lon) > 0.0001
+            ):
+                _store_broker_pin(st.session_state, click_lat, click_lon)
                 st.rerun()
 
     # Reverse geocode the pinned coordinates
     geo_details = broker_manager.reverse_geocode_coords(curr_lat, curr_lon)
 
+    st.session_state["broker_lat_input"] = curr_lat
+    st.session_state["broker_lon_input"] = curr_lon
     coord_display_c1, coord_display_c2, coord_display_c3 = st.columns([1, 1, 2])
     with coord_display_c1:
-        prop_lat = st.number_input("Latitude", value=curr_lat, format="%.6f", key="broker_lat_input")
+        prop_lat = st.number_input(
+            "Latitude",
+            min_value=-90.0,
+            max_value=90.0,
+            format="%.6f",
+            key="broker_lat_input",
+            on_change=_sync_broker_pin_from_coordinate_inputs,
+        )
     with coord_display_c2:
-        prop_lon = st.number_input("Longitude", value=curr_lon, format="%.6f", key="broker_lon_input")
+        prop_lon = st.number_input(
+            "Longitude",
+            min_value=-180.0,
+            max_value=180.0,
+            format="%.6f",
+            key="broker_lon_input",
+            on_change=_sync_broker_pin_from_coordinate_inputs,
+        )
     with coord_display_c3:
         st.markdown(f"**Reverse Geocoded Location:**  \n📍 `{geo_details.get('full_address') or 'Coordinates selected'}`")
 
@@ -304,6 +435,42 @@ def _render_publish_form(
         city_text = st.text_input("City*", value=geo_details.get("city") or "Bengaluru", key="broker_form_city")
     with addr_c3:
         pincode_text = st.text_input("Pincode", value=geo_details.get("pincode") or "", key="broker_form_pincode")
+
+    if st.button("📍 Set map from property address", key="broker_geocode_property_address"):
+        address_query = ", ".join(
+            value for value in (
+                address_text.strip(),
+                city_text.strip(),
+                pincode_text.strip(),
+                geo_details.get("state", ""),
+                "India",
+            ) if value
+        )
+        try:
+            from geopy.geocoders import Nominatim
+            result = Nominatim(user_agent="ai_estate_broker", timeout=6).geocode(address_query)
+            if result:
+                _store_broker_pin(st.session_state, result.latitude, result.longitude)
+                st.rerun()
+            else:
+                st.warning("Property address not found. Refine the address or pin the property on the map.")
+        except Exception as error:
+            st.error(f"Address search failed: {error}")
+
+    pinned_city = str(geo_details.get("city") or "").strip()
+    entered_city = city_text.strip()
+    location_city_mismatch = bool(
+        pinned_city
+        and entered_city
+        and _city_key(pinned_city) != _city_key(entered_city)
+        and _city_key(pinned_city) not in _city_key(entered_city)
+        and _city_key(entered_city) not in _city_key(pinned_city)
+    )
+    if location_city_mismatch:
+        st.warning(
+            f"The map pin resolves to {pinned_city}, but the listing city is {entered_city}. "
+            "Use the property-address search, GPS, or map to correct the pin before publishing."
+        )
 
     st.markdown("##### Amenities Checklist")
     amenity_options = [
@@ -428,6 +595,9 @@ def _render_publish_form(
             return
         if not address_text.strip():
             st.error("Please enter a street address or neighborhood.")
+            return
+        if location_city_mismatch:
+            st.error("The map pin and listing city do not match. Correct the pin before publishing.")
             return
         if not broker_name.strip() or not broker_phone.strip():
             st.error("Please provide broker name and phone number.")
@@ -570,6 +740,69 @@ def _render_listings_management(usd_inr_rate: float | None, current_broker: dict
                         st.success("Status updated!")
                         st.rerun()
 
+                with st.expander("Correct saved GPS location"):
+                    st.caption("Capture GPS while at the property, or enter its exact coordinates.")
+                    gps_data = broker_browser_geolocation(
+                        key=f"broker_listing_geolocation_{listing_id}",
+                        default={"status": "idle"},
+                    )
+                    request_key = f"_broker_listing_gps_request_{listing_id}"
+                    if (
+                        isinstance(gps_data, dict)
+                        and gps_data.get("status") == "success"
+                        and gps_data.get("request_id") != st.session_state.get(request_key)
+                    ):
+                        st.session_state[request_key] = gps_data.get("request_id")
+                        try:
+                            gps_lat = float(gps_data.get("latitude"))
+                            gps_lon = float(gps_data.get("longitude"))
+                        except (TypeError, ValueError, OverflowError):
+                            st.error("The browser returned invalid GPS coordinates.")
+                        else:
+                            if (
+                                not np.isfinite(gps_lat)
+                                or not np.isfinite(gps_lon)
+                                or not -90 <= gps_lat <= 90
+                                or not -180 <= gps_lon <= 180
+                            ):
+                                st.error("The browser returned coordinates outside the valid range.")
+                            else:
+                                st.session_state[f"broker_edit_lat_{listing_id}"] = gps_lat
+                                st.session_state[f"broker_edit_lon_{listing_id}"] = gps_lon
+                    edit_lat_key = f"broker_edit_lat_{listing_id}"
+                    edit_lon_key = f"broker_edit_lon_{listing_id}"
+                    if edit_lat_key not in st.session_state:
+                        st.session_state[edit_lat_key] = float(item.get("latitude", 0.0))
+                    if edit_lon_key not in st.session_state:
+                        st.session_state[edit_lon_key] = float(item.get("longitude", 0.0))
+                    edit_lat_col, edit_lon_col = st.columns(2)
+                    with edit_lat_col:
+                        edited_lat = st.number_input(
+                            "Latitude",
+                            min_value=-90.0,
+                            max_value=90.0,
+                            format="%.6f",
+                            key=edit_lat_key,
+                        )
+                    with edit_lon_col:
+                        edited_lon = st.number_input(
+                            "Longitude",
+                            min_value=-180.0,
+                            max_value=180.0,
+                            format="%.6f",
+                            key=edit_lon_key,
+                        )
+                    if st.button("Save corrected location", key=f"save_location_{listing_id}"):
+                        if broker_manager.update_broker_listing_location(
+                            listing_id,
+                            edited_lat,
+                            edited_lon,
+                        ):
+                            st.success("Listing GPS location updated.")
+                            st.rerun()
+                        else:
+                            st.error("This listing could not be found; its location was not changed.")
+
                 if st.button("🗑️ Delete Listing", key=f"del_btn_{listing_id}", type="secondary"):
                     broker_manager.delete_broker_listing(listing_id)
                     st.warning(f"Listing {listing_id} deleted.")
@@ -663,7 +896,7 @@ def render_broker_listings_in_dashboard(
 
     st.caption(f"Found {len(nearby_brokers)} broker direct property offer(s).")
 
-    for listing in nearby_brokers:
+    for listing_index, listing in enumerate(nearby_brokers):
         listing_id = listing.get("listing_id")
         price_val = float(listing.get("price_inr", 0))
         area_val = float(listing.get("area_sqft", 1000))
@@ -672,7 +905,7 @@ def render_broker_listings_in_dashboard(
         with st.container():
             st.markdown(
                 f"""
-                <div style="border: 1px solid rgba(16, 185, 129, 0.3); background: linear-gradient(135deg, rgba(15, 23, 42, 0.85), rgba(30, 41, 59, 0.85)); padding: 20px; border-radius: 14px; margin-bottom: 20px; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);">
+                <div class="broker-listing-card" style="border: 1px solid rgba(16, 185, 129, 0.3); background: linear-gradient(135deg, rgba(15, 23, 42, 0.85), rgba(30, 41, 59, 0.85)); padding: 20px; border-radius: 14px; margin-bottom: 20px; box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);">
                     <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
                         <div>
                             <span style="background: #10b981; color: white; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 700; text-transform: uppercase;">🏢 Verified Broker Direct</span>
@@ -690,6 +923,46 @@ def render_broker_listings_in_dashboard(
                 """,
                 unsafe_allow_html=True,
             )
+
+            if st.button(
+                "Search near this property",
+                key=f"broker_search_near_listing_{listing_id or listing_index}",
+                help="Use this listing's uploaded GPS coordinates as the search center.",
+            ):
+                try:
+                    listing_latitude = float(listing["latitude"])
+                    listing_longitude = float(listing["longitude"])
+                except (KeyError, TypeError, ValueError, OverflowError) as error:
+                    st.error(f"Cannot search near this listing: invalid coordinates ({error}).")
+                else:
+                    if (
+                        np.isfinite(listing_latitude)
+                        and np.isfinite(listing_longitude)
+                        and -90 <= listing_latitude <= 90
+                        and -180 <= listing_longitude <= 180
+                    ):
+                        st.session_state["_broker_listings_search_coordinates"] = (
+                            listing_latitude,
+                            listing_longitude,
+                        )
+                        listing_location = ", ".join(
+                            str(value).strip()
+                            for value in (
+                                listing.get("address"),
+                                listing.get("city"),
+                                listing.get("pincode"),
+                            )
+                            if value
+                        )
+                        st.session_state["_broker_listings_search_label"] = (
+                            listing_location or "selected broker property"
+                        )
+                        st.rerun()
+                    else:
+                        st.error(
+                            "Cannot search near this listing: coordinates are outside "
+                            "the valid range."
+                        )
 
             p_col, info_col, contact_col = st.columns([1.1, 1.8, 1.1])
             with p_col:

@@ -262,7 +262,7 @@ def logout_broker():
     st.rerun()
 
 
-def render_broker_login_card():
+def render_broker_login_card(redirect_to_portal: bool = False):
     """Renders a sleek, dedicated Broker Authentication Gate card."""
     st.markdown(
         """
@@ -309,7 +309,10 @@ def render_broker_login_card():
                         if success:
                             login_broker(res)
                             st.success(f"Welcome back, {res['full_name']}!")
-                            st.rerun()
+                            if redirect_to_portal:
+                                st.switch_page("pages/1_Broker_Portal.py")
+                            else:
+                                st.rerun()
                         else:
                             st.error(res)
 
@@ -319,7 +322,10 @@ def render_broker_login_card():
                     if success:
                         login_broker(res)
                         st.success("Signed in with demo broker account!")
-                        st.rerun()
+                        if redirect_to_portal:
+                            st.switch_page("pages/1_Broker_Portal.py")
+                        else:
+                            st.rerun()
                     else:
                         st.error(res)
 

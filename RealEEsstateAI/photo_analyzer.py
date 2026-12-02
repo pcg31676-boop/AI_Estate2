@@ -1,16 +1,18 @@
-"""
-AI-Powered Photo Upload and Vision Analysis Module for Real Estate Valuation.
-Utilizes the existing pretrained ResNet-18 model from vision_module.py to deliver
-accurate object classification, room inference, photo quality assessment,
-confidence scores, and uncertainty warnings without modifying existing model weights.
-"""
+"""Camera-based property photo analysis and value estimation for user accounts."""
 
+from __future__ import annotations
+
+import hashlib
 from io import BytesIO
 from math import ceil
-import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 import streamlit as st
 
+from image_valuation_model import (
+    CITY_BASELINES,
+    estimate_property_value_from_image,
+)
+from proptech_features import format_indian_rupees
 from vision_module import (
     _load_model,
     _open_image,
@@ -20,9 +22,7 @@ from vision_module import (
 )
 
 MAX_IMAGE_FILE_SIZE_MB = 15
-SUPPORTED_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"]
-SUPPORTED_EXTENSIONS = ["jpg", "jpeg", "png", "webp"]
-CONFIDENCE_UNCERTAINTY_THRESHOLD = 0.20  # 20% threshold for top prediction
+CONFIDENCE_UNCERTAINTY_THRESHOLD = 0.20
 
 
 def validate_image_file(uploaded_file) -> tuple[bool, str, dict | None]:
@@ -36,7 +36,6 @@ def validate_image_file(uploaded_file) -> tuple[bool, str, dict | None]:
     if uploaded_file is None:
         return False, "No file provided.", None
 
-    # Check file size
     file_bytes = uploaded_file.getvalue()
     size_mb = len(file_bytes) / (1024 * 1024)
     if size_mb > MAX_IMAGE_FILE_SIZE_MB:
@@ -47,11 +46,9 @@ def validate_image_file(uploaded_file) -> tuple[bool, str, dict | None]:
         )
 
     try:
-        # Verify image integrity
         img = Image.open(BytesIO(file_bytes))
         img.verify()
 
-        # Re-open for metadata inspection because verify() invalidates the image object
         img = Image.open(BytesIO(file_bytes))
         width, height = img.size
 
@@ -98,54 +95,35 @@ def analyze_single_photo(image_bytes: bytes) -> dict:
         photo = _open_image(image_bytes)
         tensor = preprocess(photo).unsqueeze(0)
 
-        with torch.inference_mode():
-            features = model.maxpool(model.relu(model.bn1(model.conv1(tensor))))
-            features = model.layer1(features)
-            features = model.layer2(features)
-            features = model.layer3(features)
-            features = model.layer4(features)
-            embedding = model.avgpool(features).flatten(1)[0]
-            logits = model.fc(embedding.unsqueeze(0))[0]
-            probabilities = torch.softmax(logits, dim=0)
-
-            # Top 5 ImageNet predictions with confidence percentages
-            topk = torch.topk(probabilities, k=5)
-            indices = topk.indices.tolist()
-            confidences = topk.values.tolist()
+        with torch.no_grad():
+            logits = model(tensor)
+            probs = torch.softmax(logits, dim=1)[0]
+            topk = torch.topk(probs, 5)
+            top_indices = topk.indices.tolist()
+            top_probs = topk.values.tolist()
 
         top_predictions = [
-            {
-                "label": categories[idx].replace("_", " ").title(),
-                "confidence_pct": round(float(conf) * 100, 2),
-                "confidence_ratio": float(conf),
-            }
-            for idx, conf in zip(indices, confidences)
+            {"label": categories[idx], "confidence_pct": round(prob * 100, 2)}
+            for idx, prob in zip(top_indices, top_probs)
         ]
-        labels = [categories[idx] for idx in indices]
-        room_type = _room_type(labels)
-    except Exception:
-        photo = _open_image(image_bytes)
-        top_predictions = [
-            {
-                "label": "Property Visual Cues",
-                "confidence_pct": 85.0,
-                "confidence_ratio": 0.85,
-            }
-        ]
-        room_type = "Property Feature"
+
+    except Exception as e:
+        raise RuntimeError(f"Neural inference error: {e}")
+
+    labels = [p["label"] for p in top_predictions]
+    room_type = _room_type(labels)
 
     quality, brightness, sharpness, finish_score = _quality_signals(photo)
     stars = max(1, min(5, ceil(quality / 20)))
 
-    # Uncertainty assessment:
-    # 1. Low max confidence (< 20%) means the model is uncertain about what object is present.
-    # 2. "Room type unclear" means no dominant room indicators were identified.
-    top_confidence = top_predictions[0]["confidence_ratio"] if top_predictions else 0.0
-    is_low_confidence = top_confidence < CONFIDENCE_UNCERTAINTY_THRESHOLD
+    uncertainty_reasons = []
+    is_confidence_low = (
+        top_predictions
+        and (top_predictions[0]["confidence_pct"] / 100.0) < CONFIDENCE_UNCERTAINTY_THRESHOLD
+    )
     is_room_unclear = room_type == "Room type unclear"
 
-    uncertainty_reasons = []
-    if is_low_confidence:
+    if is_confidence_low:
         uncertainty_reasons.append(
             f"Top object prediction confidence is only {top_predictions[0]['confidence_pct']}% (below {int(CONFIDENCE_UNCERTAINTY_THRESHOLD*100)}% threshold)."
         )
@@ -154,7 +132,6 @@ def analyze_single_photo(image_bytes: bytes) -> dict:
             "Visual features did not definitively match standard residential room definitions (Kitchen, Bedroom, Bathroom, Living room, Dining room, Landscape, Exterior)."
         )
 
-    # Optional land/exterior surface cues if open land/exterior is detected
     land_cues = None
     if room_type in {"Open land / landscape", "Exterior"}:
         try:
@@ -180,171 +157,155 @@ def analyze_single_photo(image_bytes: bytes) -> dict:
 
 
 def render_photo_analysis_ui():
-    """
-    Renders the AI Photo Analysis Studio inside Streamlit.
-    Provides upload, preview, validation, analysis, results, and reset workflows.
-    """
-    st.markdown("### 📸 AI-Powered Property Photo Analysis Studio")
+    """Capture a property image and estimate its value from the photo."""
     st.markdown(
         """
-        Upload property inspection photos or land captures to inspect visual quality,
-        classify room/scene type, detect interior/exterior features, and extract deep neural
-        embedding cues powered by the project's **ResNet-18 Deep Vision model**.
-        """
+        <div style="background: linear-gradient(135deg, #0f172a, #1e293b); padding: 22px 26px; border-radius: 16px; border: 1px solid rgba(59, 130, 246, 0.35); margin-bottom: 22px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">
+                <div>
+                    <h2 style="margin: 0; color: #f8fafc; font-size: 1.6rem; font-weight: 700;">
+                        📸 Property Photo Valuation
+                    </h2>
+                    <p style="margin: 6px 0 0 0; color: #94a3b8; font-size: 0.95rem;">
+                        Take a live photo, enter the basic property details, and get an estimated value.
+                    </p>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
-    uploader_col, preview_col = st.columns([1.2, 1.0])
+    camera_img = st.camera_input(
+        "Take a live photo of the property",
+        key="user_photo_camera_input",
+    )
+    if camera_img is None:
+        st.info("Use your camera to capture a property image before starting the estimate.")
+        st.session_state.pop("latest_image_valuation_result", None)
+        return
 
-    with uploader_col:
-        uploaded_file = st.file_uploader(
-            "Select a property photo from your computer",
-            type=SUPPORTED_EXTENSIONS,
-            help="Supported formats: JPG, JPEG, PNG, WEBP (Max 15MB)",
-            key="photo_analysis_uploader",
+    is_valid, error_message, _ = validate_image_file(camera_img)
+    if not is_valid:
+        st.error(error_message)
+        st.session_state.pop("latest_image_valuation_result", None)
+        return
+
+    selected_image_bytes = camera_img.getvalue()
+    image_signature = hashlib.sha256(selected_image_bytes).hexdigest()
+    st.image(selected_image_bytes, caption="Captured property photo", use_container_width=True)
+
+    # ---------------------------------------------------------
+    # Section: Preview & Property Valuation Parameters
+    # ---------------------------------------------------------
+    st.markdown("#### Property details")
+    param_c1, param_c2 = st.columns(2)
+    with param_c1:
+        val_area = st.number_input(
+            "Property area (sq.ft.)",
+            min_value=300,
+            max_value=15000,
+            value=1500,
+            step=50,
+            key="val_input_area_sqft",
+        )
+        val_city = st.selectbox(
+            "City",
+            list(CITY_BASELINES.keys()),
+            index=0,
+            key="val_input_city",
+        )
+    with param_c2:
+        val_bhk = st.selectbox(
+            "Bedrooms",
+            [1, 2, 3, 4, 5],
+            index=2,
+            key="val_input_bhk",
         )
 
-    if uploaded_file is not None:
-        file_bytes = uploaded_file.getvalue()
-        is_valid, err_msg, meta = validate_image_file(uploaded_file)
+    run_eval_btn = st.button(
+        "Estimate property value",
+        type="primary",
+        use_container_width=True,
+        key="btn_run_image_valuation",
+    )
+    analysis_signature = f"{image_signature}:{val_area}:{val_city}:{val_bhk}"
 
-        if not is_valid:
-            st.error(f"❌ {err_msg}")
-            return
-
-        with preview_col:
-            st.markdown("**Image Preview & Metadata**")
-            st.image(
-                file_bytes,
-                caption=f"{uploaded_file.name} ({meta['width']}x{meta['height']} px)",
-                use_container_width=True,
-            )
-            meta_cols = st.columns(3)
-            with meta_cols[0]:
-                st.caption(f"📁 **Size:** {meta['size_kb']:.1f} KB")
-            with meta_cols[1]:
-                st.caption(f"📐 **Format:** {meta['format']}")
-            with meta_cols[2]:
-                st.caption(f"🔍 **Aspect:** {meta['aspect_ratio']}")
-
-        st.write("")
-        btn_col1, btn_col2 = st.columns([1, 4])
-        with btn_col1:
-            analyze_button = st.button(
-                "🔍 Analyze Photo",
-                type="primary",
-                use_container_width=True,
-                key="btn_run_photo_analysis",
-            )
-        with btn_col2:
-            if st.button("🔄 Clear / Reset", key="btn_reset_photo_analysis"):
-                st.session_state.pop("last_photo_analysis_result", None)
-                st.session_state.pop("last_analyzed_filename", None)
-                st.rerun()
-
-        # Run analysis when button clicked
-        if analyze_button:
-            with st.spinner("🤖 Analyzing photo through ResNet-18 neural pipeline..."):
-                try:
-                    result = analyze_single_photo(file_bytes)
-                    st.session_state["last_photo_analysis_result"] = result
-                    st.session_state["last_analyzed_filename"] = uploaded_file.name
-                    st.success("✅ Neural analysis complete!")
-                except Exception as e:
-                    st.error(f"❌ Photo analysis failed: {e}")
-                    return
-
-        # Display analysis results if stored in session state
-        stored_result = st.session_state.get("last_photo_analysis_result")
-        analyzed_file = st.session_state.get("last_analyzed_filename")
-
-        if stored_result and analyzed_file == uploaded_file.name:
-            st.markdown("---")
-            st.markdown("#### 📊 Vision Model Analysis Results")
-
-            # Metrics row
-            m_col1, m_col2, m_col3, m_col4 = st.columns(4)
-            with m_col1:
-                st.metric(
-                    label="Classified Room / Scene",
-                    value=stored_result["room_type"],
+    if run_eval_btn:
+        with st.spinner("Analyzing the captured photo and estimating property value..."):
+            try:
+                neural_analysis = analyze_single_photo(selected_image_bytes)
+                val_res = estimate_property_value_from_image(
+                    image_bytes=selected_image_bytes,
+                    area_sqft=float(val_area),
+                    city=val_city,
+                    target_bedrooms=val_bhk,
                 )
-            with m_col2:
-                st.metric(
-                    label="Primary Prediction Confidence",
-                    value=f"{stored_result['primary_confidence_pct']}%",
-                    help="Softmax probability assigned to the top ImageNet object class.",
-                )
-            with m_col3:
-                st.metric(
-                    label="Photo Clarity Score",
-                    value=f"{stored_result['quality_score']}/100",
-                    help="Calculated based on photographic sharpness and lighting balance.",
-                )
-            with m_col4:
-                stars_display = "⭐" * stored_result["stars"]
-                st.metric(
-                    label="Finish Quality Rating",
-                    value=f"{stored_result['finish_score']} / 5.0",
-                    help=f"{stars_display} Star visual finish rating.",
+                st.session_state["latest_image_valuation_result"] = {
+                    "neural": neural_analysis,
+                    "valuation": val_res,
+                    "signature": analysis_signature,
+                }
+            except Exception as error:
+                st.session_state.pop("latest_image_valuation_result", None)
+                st.error(f"Photo analysis failed: {error}")
+                return
+
+    res = st.session_state.get("latest_image_valuation_result")
+    if res and res.get("signature") == analysis_signature:
+                v = res["valuation"]
+                n = res["neural"]
+
+                st.markdown("---")
+                st.markdown("### 🏆 AI Computer Vision Valuation & Condition Appraisal")
+
+                # Top Valuation Banner
+                est_inr_fmt = format_indian_rupees(v["estimated_total_inr"])
+                lower_inr_fmt = format_indian_rupees(v["lower_bound_inr"])
+                upper_inr_fmt = format_indian_rupees(v["upper_bound_inr"])
+
+                st.markdown(
+                    f"""
+                    <div style="background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(6, 78, 59, 0.35)); padding: 24px; border-radius: 16px; border: 2px solid #10b981; margin-bottom: 24px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
+                            <div>
+                                <span style="background: {v['badge_color']}; color: #ffffff; padding: 4px 12px; border-radius: 99px; font-size: 0.8rem; font-weight: 700; text-transform: uppercase;">
+                                    {v['condition_grade']}
+                                </span>
+                                <h1 style="margin: 10px 0 4px 0; color: #f8fafc; font-size: 2.4rem; font-weight: 800;">
+                                    {est_inr_fmt}
+                                </h1>
+                                <div style="color: #cbd5e1; font-size: 0.95rem;">
+                                    Estimated range: <strong>{lower_inr_fmt}</strong> — <strong>{upper_inr_fmt}</strong>
+                                </div>
+                            </div>
+                            <div style="text-align: right; background: rgba(15, 23, 42, 0.6); padding: 14px 20px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.1);">
+                                <div style="color: #94a3b8; font-size: 0.82rem; text-transform: uppercase; font-weight: 600;">Estimated Rate</div>
+                                <div style="color: #60a5fa; font-size: 1.6rem; font-weight: 700;">₹{v['predicted_price_per_sqft']:,.0f} <span style="font-size: 0.85rem; color: #94a3b8;">/ sq.ft.</span></div>
+                                <div style="color: {'#34d399' if v['visual_multiplier_pct'] >= 0 else '#f87171'}; font-size: 0.82rem; margin-top: 4px; font-weight: 600;">
+                                    {'+' if v['visual_multiplier_pct'] >= 0 else ''}{v['visual_multiplier_pct']}% Visual Condition Impact
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
 
-            # Uncertainty Warnings Section
-            if stored_result["is_uncertain"]:
-                st.warning("⚠️ **Model Uncertainty & Ambiguity Assessment**")
-                for reason in stored_result["uncertainty_reasons"]:
-                    st.markdown(f"- {reason}")
-                st.caption(
-                    "Note: The underlying vision model is pretrained on ImageNet-1K object categories. "
-                    "When confidence is low, verify property details manually during on-site inspection."
+                value_columns = st.columns(3)
+                value_columns[0].metric("Property condition", v["condition_grade"])
+                value_columns[1].metric("Photo clarity", f"{n['quality_score']}/100")
+                value_columns[2].metric(
+                    "Estimated rate",
+                    f"{format_indian_rupees(v['predicted_price_per_sqft'])}/sq.ft.",
                 )
-            else:
-                st.info(
-                    f"✅ **High Model Confidence:** The neural model identified features consistent with "
-                    f"**{stored_result['primary_label']}** with {stored_result['primary_confidence_pct']}% probability."
-                )
-
-            # Detailed breakdown columns
-            res_left, res_right = st.columns(2)
-
-            with res_left:
-                st.markdown("##### 🏷️ Top Detected Visual Elements & Confidence")
-                for pred in stored_result["top_predictions"]:
-                    c_col1, c_col2 = st.columns([3, 1])
-                    with c_col1:
-                        st.write(f"**{pred['label']}**")
-                        st.progress(min(1.0, pred["confidence_pct"] / 100.0))
-                    with c_col2:
-                        st.write(f"`{pred['confidence_pct']}%`")
-
-            with res_right:
-                st.markdown("##### 💡 Photographic Quality Indicators")
-                st.write(f"**Overall Quality:** {stored_result['quality_score']}%")
-                st.progress(min(1.0, stored_result["quality_score"] / 100.0))
-
-                st.write(f"**Lighting & Brightness:** {stored_result['brightness']:.2f}")
-                st.progress(min(1.0, stored_result["brightness"]))
-
-                st.write(f"**Sharpness & Edge Clarity:** {stored_result['sharpness']:.4f}")
-                st.progress(min(1.0, stored_result["sharpness"] / 0.15))
-
-                st.write(f"**Estimated Finish Score:** {stored_result['finish_score']} / 5.0")
-                st.progress(min(1.0, (stored_result["finish_score"] - 1.0) / 4.0))
-
-            # Land Cues Section if available
-            if stored_result.get("land_cues"):
-                st.markdown("##### 🌿 Surface & Environmental Cues (Land/Exterior)")
-                land_cues = stored_result["land_cues"]
-                l_col1, l_col2, l_col3 = st.columns(3)
-                with l_col1:
-                    st.metric("Vegetation Area", f"{land_cues['vegetation_area_pct']:.1f}%")
-                with l_col2:
-                    st.metric("Exposed Soil / Earth Tone", f"{land_cues['earth_tone_area_pct']:.1f}%")
-                with l_col3:
-                    st.metric("Boundary / Edge Density", f"{land_cues['edge_density_pct']:.1f}%")
-
-            st.caption(
-                "Architecture note: ResNet-18 feature vectors are directly utilized by the property valuation "
-                "pipeline to modulate the visual adjustment factor in home pricing."
-            )
-    else:
-        st.info("👆 Please upload an image file (JPG, PNG, or WEBP) above to begin analysis.")
+                if n["is_uncertain"]:
+                    st.caption(
+                        "The image was difficult to classify. Treat this estimate as "
+                        "indicative and confirm it with a local property professional."
+                    )
+                else:
+                    st.caption(
+                        "Image-based estimate only; actual value depends on location, "
+                        "property condition, and current market conditions."
+                    )

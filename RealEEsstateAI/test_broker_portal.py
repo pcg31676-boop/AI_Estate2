@@ -13,9 +13,10 @@ from PIL import Image
 import broker_manager
 from vision_module import assess_photo_quality
 
-print("--- [1/4] Testing Broker Storage & Seed Data ---")
+print("--- [1/4] Testing Broker Storage ---")
 listings = broker_manager.get_all_broker_listings()
-assert len(listings) >= 3, f"Expected at least 3 seed listings, got {len(listings)}"
+listing_ids = [item.get("listing_id") for item in listings]
+assert len(listing_ids) == len(set(listing_ids)), "Broker listing IDs must be unique"
 print(f"✔ Initialized broker repository: {len(listings)} listings active")
 
 print("\n--- [2/4] Testing Live Photo Capture & AI Quality Rating ---")

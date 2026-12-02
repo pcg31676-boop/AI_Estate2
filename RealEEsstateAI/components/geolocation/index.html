@@ -34,7 +34,7 @@
   </head>
   <body>
     <div class="shell">
-      <button id="detect" type="button">Detect My Location</button>
+      <button id="detect" type="button">📍 Use Current Location</button>
       <span id="status" aria-live="polite">Your browser will ask for location permission.</span>
     </div>
     <script>
@@ -96,7 +96,8 @@
             };
             const failure = {
               status: "error",
-              message: reasons[error.code] || "Could not detect your location."
+              message: reasons[error.code] || "Could not detect your location.",
+              request_id: Date.now()
             };
             status.textContent = `${failure.message} Use the selected area below instead.`;
             publish(failure);

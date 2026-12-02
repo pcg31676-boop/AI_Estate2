@@ -12,6 +12,12 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    [data-testid="stHeader"],
+    [data-testid="stToolbar"],
+    [data-testid="stDecoration"] {
+        display: none !important;
+    }
+
     @media (max-width: 768px) {
         .block-container {
             padding: 1rem 0.75rem 2rem !important;

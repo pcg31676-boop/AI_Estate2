@@ -1,0 +1,70 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import broker_manager
+from broker_portal_ui import (
+    _city_key,
+    _is_new_broker_map_click,
+    _store_broker_pin,
+    _sync_broker_pin_from_coordinate_inputs,
+)
+
+
+class BrokerLocationTests(unittest.TestCase):
+    def test_map_and_coordinate_inputs_stay_synchronized(self):
+        state = {}
+        _store_broker_pin(state, 14.45, 75.92)
+        self.assertEqual((state["broker_pin_lat"], state["broker_pin_lon"]), (14.45, 75.92))
+
+        state["broker_lat_input"] = 12.97
+        state["broker_lon_input"] = 77.59
+        _sync_broker_pin_from_coordinate_inputs(state)
+        self.assertEqual((state["broker_pin_lat"], state["broker_pin_lon"]), (12.97, 77.59))
+
+    def test_stale_map_click_is_ignored_after_pin_changes(self):
+        state = {}
+        self.assertTrue(_is_new_broker_map_click(state, 14.45, 75.92))
+        _store_broker_pin(state, 12.97, 77.59)
+        self.assertFalse(_is_new_broker_map_click(state, 14.45, 75.92))
+
+    def test_coordinate_update_persists_only_valid_gps(self):
+        listing = {
+            "listing_id": "BRK-TEST-LOCATION",
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_dir = Path(temp_dir)
+            listings_file = data_dir / "listings.json"
+            listings_file.write_text(json.dumps([listing]), encoding="utf-8")
+            with (
+                patch.object(broker_manager, "BROKER_DATA_DIR", data_dir),
+                patch.object(broker_manager, "PHOTOS_DIR", data_dir / "photos"),
+                patch.object(broker_manager, "LISTINGS_FILE", listings_file),
+            ):
+                updated = broker_manager.update_broker_listing_location(
+                    "BRK-TEST-LOCATION",
+                    14.45,
+                    75.92,
+                )
+                self.assertTrue(updated)
+                saved = json.loads(listings_file.read_text(encoding="utf-8"))[0]
+                self.assertEqual((saved["latitude"], saved["longitude"]), (14.45, 75.92))
+
+                with self.assertRaises(ValueError):
+                    broker_manager.update_broker_listing_location(
+                        "BRK-TEST-LOCATION",
+                        91,
+                        75.92,
+                    )
+
+    def test_city_spelling_aliases_match(self):
+        self.assertEqual(_city_key("Bangalore"), _city_key("Bengaluru"))
+        self.assertEqual(_city_key("Davanagere"), _city_key("Davangere"))
+
+
+if __name__ == "__main__":
+    unittest.main()

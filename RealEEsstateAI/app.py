@@ -22,7 +22,6 @@ if __name__ == "__main__":
 import streamlit as st
 import pandas as pd
 import base64
-import json
 import math
 import numpy as np
 from datetime import datetime, timezone
@@ -39,7 +38,6 @@ from streamlit_image_coordinates import streamlit_image_coordinates
 from PIL import Image, ImageOps
 from geopy.distance import geodesic
 from price_model import MODEL_PATH, VISUAL_COLUMNS, load_or_train_model
-from inspection_store import DEFAULT_INSPECTIONS_DIR, list_inspections, save_inspection
 from train_land_model import (
     LAND_FEATURES,
     LAND_MODEL_PATH,
@@ -79,6 +77,19 @@ st.set_page_config(
     page_icon="🏠",
     layout="wide",
     initial_sidebar_state="collapsed"
+)
+
+st.markdown(
+    """
+    <style>
+    [data-testid="stHeader"],
+    [data-testid="stToolbar"],
+    [data-testid="stDecoration"] {
+        display: none !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 
@@ -122,9 +133,18 @@ background_image = get_background_image(background_path)
 # ============================================================
 # AUTHENTICATION PROTECTION GATEWAY
 # ============================================================
-from auth_manager import require_authentication, render_user_navbar
+from auth_manager import require_authentication, render_user_navbar, render_auth_ui
 
 if not require_authentication(background_image):
+    st.stop()
+
+if st.session_state.get("view_home_page", False):
+    c_dash, _ = st.columns([1, 4])
+    with c_dash:
+        if st.button("⬅️ Return to My Dashboard", key="btn_return_from_home", type="primary"):
+            st.session_state["view_home_page"] = False
+            st.rerun()
+    render_auth_ui(background_image)
     st.stop()
 
 if (st.session_state.get("auth_user") or {}).get("role") == "admin":
@@ -193,10 +213,6 @@ data[model_features] = data[model_features].replace(
     pd.NA
 )
 data = data.dropna(subset=model_features).reset_index(drop=True)
-if data.empty:
-    st.error("The dataset has no rows with valid values for the model features.")
-    st.stop()
-
 data["_row_key"] = range(len(data))
 
 
@@ -424,9 +440,12 @@ def select_nearby_listing(asset_type, row_key):
         )
     else:
         st.session_state["asset_type"] = "Home"
-        st.session_state["home_property_record"] = format_home_property_option(
-            int(row_key)
-        )
+        if data.empty:
+            st.session_state["home_property_record"] = "Manual property entry"
+        else:
+            st.session_state["home_property_record"] = format_home_property_option(
+                int(row_key)
+            )
 
 
 def clear_live_listing_selection():
@@ -1076,72 +1095,6 @@ def render_room_measurement(inspection_photos, dataset_identifier):
             )
 
 
-def render_feature_contributions(feature_contributions, exchange_rate, key):
-    feature_labels = {
-        "sqft_living": "Living area",
-        "bedrooms": "Bedrooms",
-        "bathrooms": "Bathrooms",
-        "house_age": "Property age",
-        "location_score": "Location score (OSM / editable)",
-        "lat": "Latitude",
-        "long": "Longitude",
-        "image_quality": "Photo clarity score",
-        "image_brightness": "Photo brightness",
-        "image_sharpness": "Photo sharpness",
-        "image_finish_score": "Property finish & lighting score",
-    }
-    contribution_data = pd.DataFrame(
-        [
-            (
-                feature_labels.get(name, name.replace("_", " ").title()),
-                value * exchange_rate,
-            )
-            for name, value in feature_contributions
-        ],
-        columns=["Feature", "Contribution (INR)"],
-    )
-    if contribution_data.empty:
-        return
-
-    contribution_data["Direction"] = np.where(
-        contribution_data["Contribution (INR)"] >= 0,
-        "Raises estimate",
-        "Lowers estimate",
-    )
-    contribution_data["Formatted contribution"] = contribution_data[
-        "Contribution (INR)"
-    ].map(
-        lambda value: (
-            f"{'+' if value >= 0 else '-'}"
-            f"{format_indian_rupees(abs(value))}"
-        )
-    )
-    figure = px.bar(
-        contribution_data,
-        x="Contribution (INR)",
-        y="Feature",
-        color="Direction",
-        text="Formatted contribution",
-        orientation="h",
-        color_discrete_map={
-            "Raises estimate": "#16803C",
-            "Lowers estimate": "#C2413B",
-        },
-        hover_data={"Contribution (INR)": ":,.0f", "Direction": True},
-    )
-    figure.update_layout(
-        xaxis_title="Contribution to estimate (INR)",
-        yaxis_title=None,
-        legend_title_text=None,
-        xaxis_tickprefix="₹",
-        xaxis_tickformat="~s",
-        yaxis_autorange="reversed",
-        margin={"l": 10, "r": 20, "t": 10, "b": 10},
-    )
-    figure.update_traces(textposition="outside", cliponaxis=False)
-    st.plotly_chart(figure, use_container_width=True, key=key)
-
-
 def render_valuation_gauge(valuation, exchange_rate, key):
     """Render an INR valuation gauge with its model residual interval."""
     predicted = float(valuation["predicted_value"]) * exchange_rate
@@ -1402,46 +1355,6 @@ def normalize_property_id(property_id):
     return identifier
 
 
-def get_property_images(property_id):
-
-    if not os.path.isdir(images_folder):
-        return []
-
-    property_folder = os.path.join(
-        images_folder,
-        normalize_property_id(property_id)
-    )
-
-    if not os.path.isdir(property_folder):
-        return []
-
-    images = []
-
-    try:
-        file_names = os.listdir(property_folder)
-    except OSError:
-        return []
-
-    for file_name in file_names:
-
-        file_path = os.path.join(
-            property_folder,
-            file_name
-        )
-
-        if not os.path.isfile(file_path):
-            continue
-
-        if file_name.lower().endswith(
-            (".jpg", ".jpeg", ".png", ".webp")
-        ):
-            images.append(file_path)
-
-    images.sort()
-
-    return images
-
-
 def get_location_details(address, fallback_area=None):
     raw_address = getattr(address, "raw", {}).get("address", {})
     if not isinstance(raw_address, dict):
@@ -1485,20 +1398,6 @@ def get_location_details(address, fallback_area=None):
         "postcode": raw_address.get("postcode", ""),
         "country": raw_address.get("country", ""),
     }
-
-
-valuation_ready_ids = {
-    normalize_property_id(property_id)
-    for property_id in data["id"]
-    if pd.notna(property_id)
-}
-image_only_property_ids = sorted({
-    normalize_property_id(property_id)
-    for property_id in source_data["id"]
-    if pd.notna(property_id)
-    and normalize_property_id(property_id) not in valuation_ready_ids
-    and get_property_images(property_id)
-})
 
 
 # ============================================================
@@ -1564,7 +1463,28 @@ if dark_glass_theme:
     header[data-testid="stHeader"] {
         background: rgba(11,18,32,.78) !important;
     }
-    .topbar, .hero-copy, .metric-card, div[data-testid="stVerticalBlockBorderWrapper"] {
+    .topbar {
+        background: rgba(15,23,42,.78) !important;
+        border-color: rgba(148,163,184,.24) !important;
+    }
+    .hero-shell {
+        background:
+            radial-gradient(circle at 8% 2%, rgba(16,185,129,.2), transparent 36%),
+            linear-gradient(120deg, #0b172a 0%, #123149 62%, #104b49 100%) !important;
+        border-color: rgba(148,163,184,.24) !important;
+    }
+    .hero-copy, .metric-card {
+        background: rgba(255,255,255,.07) !important;
+        border-color: rgba(255,255,255,.14) !important;
+    }
+    .showcase-card {
+        background: rgba(255,255,255,.09) !important;
+        border-color: rgba(255,255,255,.17) !important;
+    }
+    .user-nav-box {
+        border-color: rgba(148,212,202,.22) !important;
+    }
+    div[data-testid="stVerticalBlockBorderWrapper"] {
         background: rgba(15,23,42,.68) !important;
         border-color: rgba(148,163,184,.24) !important;
     }
@@ -1574,7 +1494,7 @@ if dark_glass_theme:
     .subtitle, .metric-value, .metric-label, .summary-value, .summary-label {
         color: #e5edf8 !important;
     }
-    .top-links { color: #cbd5e1 !important; }
+    .top-context, .top-context-kicker { color: #cbd5e1 !important; }
     """
 
 background_css = ""
@@ -2002,6 +1922,11 @@ st.markdown(
         font-size: 17px !important;
     }}
 
+    .broker-listing-card h3 {{
+        color: #f8fafc !important;
+        font-size: 1.35rem !important;
+    }}
+
     .section-title {{
         font-size: 18px;
         font-weight: 700;
@@ -2266,6 +2191,249 @@ st.markdown(
         }}
     }}
 
+    .st-key-dark_glass_theme {{
+        width: 100%;
+        display: flex;
+        justify-content: flex-end;
+        margin-bottom: 2px;
+    }}
+
+    .topbar {{
+        min-height: 66px;
+        padding: 12px 18px;
+        border-radius: 20px;
+        background: rgba(255, 255, 255, 0.78);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.07);
+    }}
+
+    .top-context {{
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: #475569;
+        font-size: 0.83rem;
+        font-weight: 700;
+    }}
+
+    .top-context-kicker {{
+        color: #0f766e;
+        font-size: 0.69rem;
+        font-weight: 800;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+    }}
+
+    .top-context-divider {{
+        width: 1px;
+        height: 18px;
+        background: rgba(100, 116, 139, 0.35);
+    }}
+
+    .hero-shell {{
+        position: relative;
+        isolation: isolate;
+        overflow: hidden;
+        grid-template-columns: minmax(0, 1.45fr) minmax(270px, 0.8fr);
+        gap: 18px;
+        padding: 24px;
+        border: 1px solid rgba(148, 212, 202, 0.24);
+        border-radius: 28px;
+        background:
+            radial-gradient(circle at 8% 2%, rgba(16, 185, 129, 0.2), transparent 36%),
+            radial-gradient(circle at 94% 76%, rgba(59, 130, 246, 0.18), transparent 34%),
+            linear-gradient(120deg, #0b172a 0%, #123149 62%, #104b49 100%);
+        box-shadow: 0 24px 54px rgba(15, 35, 52, 0.2);
+    }}
+
+    .hero-shell::before {{
+        content: "";
+        position: absolute;
+        z-index: 0;
+        top: -190px;
+        right: -120px;
+        width: 430px;
+        height: 430px;
+        border: 1px solid rgba(192, 255, 233, 0.12);
+        border-radius: 50%;
+        box-shadow: 0 0 0 34px rgba(192, 255, 233, 0.025), 0 0 0 72px rgba(192, 255, 233, 0.02);
+        pointer-events: none;
+        animation: studio-orbit 26s linear infinite;
+    }}
+
+    .hero-shell > * {{
+        position: relative;
+        z-index: 1;
+    }}
+
+    .hero-copy {{
+        padding: 8px 10px 6px;
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+        color: #f8fafc;
+        animation: studio-arrive 650ms ease both;
+    }}
+
+    .hero-copy .brand {{
+        color: #8fe6c6;
+        letter-spacing: 0.16em;
+    }}
+
+    .main-title {{
+        max-width: 760px;
+        margin: 0 0 12px;
+        font-size: clamp(2.45rem, 4.4vw, 4rem);
+        line-height: 1.02;
+        letter-spacing: -0.055em;
+        background-image: linear-gradient(115deg, #ffffff 12%, #d7fff1 58%, #9debd3 100%);
+    }}
+
+    .hero-accent {{
+        background: linear-gradient(90deg, #8ff0cb, #8bc7ff);
+        background-clip: text;
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+    }}
+
+    .hero-copy .subtitle {{
+        max-width: 680px;
+        margin-bottom: 22px;
+        color: #c7d7e3;
+        font-size: 0.98rem;
+        font-weight: 500;
+    }}
+
+    .hero-copy .badge {{
+        border-color: rgba(191, 255, 233, 0.18);
+        background: rgba(255, 255, 255, 0.09);
+        color: #d7fff1;
+        backdrop-filter: blur(8px);
+    }}
+
+    .hero-copy .metric-card {{
+        padding: 15px 15px 14px;
+        border-color: rgba(255, 255, 255, 0.13);
+        background: rgba(255, 255, 255, 0.075);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    }}
+
+    .hero-copy .metric-label {{
+        margin-bottom: 8px;
+        color: #a9c1d0;
+        letter-spacing: 0.1em;
+    }}
+
+    .hero-copy .metric-value {{
+        color: #ffffff;
+        letter-spacing: -0.04em;
+    }}
+
+    .hero-copy .metric-trend {{
+        border-color: rgba(110, 231, 183, 0.16);
+        background: rgba(16, 185, 129, 0.12);
+        color: #a8f0d0;
+        line-height: 1.35;
+    }}
+
+    .showcase-card {{
+        min-height: 100%;
+        padding: 22px;
+        border-color: rgba(255, 255, 255, 0.17);
+        background: linear-gradient(150deg, rgba(255,255,255,.12), rgba(15,23,42,.22));
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.1);
+        backdrop-filter: blur(16px);
+        animation: studio-arrive 760ms ease both;
+    }}
+
+    .showcase-card .mini-label {{
+        color: #a9d8d1;
+        letter-spacing: 0.13em;
+    }}
+
+    .showcase-card .mini-title {{
+        max-width: 320px;
+        font-size: clamp(1.55rem, 2.3vw, 2.1rem);
+        line-height: 1.12;
+        letter-spacing: -0.045em;
+    }}
+
+    .showcase-card .mini-copy {{
+        color: #c6d6df;
+        font-size: 0.86rem;
+    }}
+
+    .mini-stats {{
+        gap: 10px;
+    }}
+
+    .mini-box {{
+        min-width: 0;
+    }}
+
+    .mini-box .mini-number {{
+        color: #d9fff1;
+        font-size: 1.08rem;
+        overflow-wrap: anywhere;
+    }}
+
+    .mini-box .mini-text {{
+        color: #a9c1d0;
+        font-size: 0.63rem;
+        line-height: 1.4;
+    }}
+
+    @keyframes studio-arrive {{
+        from {{ opacity: 0; transform: translateY(12px); }}
+        to {{ opacity: 1; transform: translateY(0); }}
+    }}
+
+    @keyframes studio-orbit {{
+        from {{ transform: rotate(0deg); }}
+        to {{ transform: rotate(360deg); }}
+    }}
+
+    @media (max-width: 768px) {{
+        .topbar {{
+            flex-direction: row !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+            gap: 8px !important;
+            padding: 11px 13px !important;
+        }}
+
+        .top-context {{
+            display: none;
+        }}
+
+        .hero-shell {{
+            gap: 12px !important;
+            padding: 16px !important;
+            border-radius: 22px;
+        }}
+
+        .hero-copy {{
+            padding: 5px 3px !important;
+        }}
+
+        .showcase-card {{
+            min-height: 190px;
+        }}
+
+        .hero-shell::before {{
+            top: -150px;
+            right: -170px;
+            width: 300px;
+            height: 300px;
+        }}
+    }}
+
+    @media (prefers-reduced-motion: reduce) {{
+        .hero-shell::before, .hero-copy, .showcase-card, .metric-card {{
+            animation: none !important;
+        }}
+    }}
+
     {dark_theme_css}
 
     </style>
@@ -2330,10 +2498,10 @@ st.markdown(
             <span class="brand-badge">🏠</span>
             <span>AI Estate</span>
         </div>
-        <div class="top-links">
-            <span>Dashboard</span>
-            <span>Valuation</span>
-            <span>Insights</span>
+        <div class="top-context">
+            <span class="top-context-kicker">Property studio</span>
+            <span class="top-context-divider"></span>
+            <span>Value · Location · Potential</span>
         </div>
         <div class="status-pill"><span class="status-dot"></span>Live model</div>
     </div>
@@ -2352,27 +2520,122 @@ else:
     )
 
 st.markdown(
+    """
+    <style>
+    .st-key-nav_home_btn button,
+    .st-key-nav_to_broker_portal_btn button,
+    .st-key-logout_btn button {
+        box-sizing: border-box;
+        width: 100% !important;
+        min-width: 0 !important;
+        min-height: 46px !important;
+        padding: 0.35rem 0.25rem !important;
+        border-radius: 14px !important;
+        font-size: 0.72rem !important;
+        white-space: nowrap !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }
+    .st-key-nav_home_btn button,
+    .st-key-nav_to_broker_portal_btn button {
+        background: linear-gradient(135deg, #176b68, #164f62) !important;
+        border: 1px solid rgba(148, 212, 202, 0.2) !important;
+    }
+    .st-key-logout_btn button {
+        background: linear-gradient(135deg, #2879e8, #1656b9) !important;
+        border: 1px solid rgba(153, 200, 255, 0.28) !important;
+    }
+    .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
+    .st-key-nav_to_broker_portal_btn button [data-testid="stMarkdownContainer"] p,
+    .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
+        margin: 0;
+        width: 100%;
+        overflow: hidden;
+        font-size: 0.72rem !important;
+        line-height: 1.2;
+        text-align: center;
+        text-overflow: clip;
+        white-space: nowrap !important;
+        color: #FFFFFF !important;
+        -webkit-text-fill-color: #FFFFFF !important;
+    }
+    @media (max-width: 768px) {
+        .st-key-nav_home_btn button,
+        .st-key-nav_to_broker_portal_btn button,
+        .st-key-logout_btn button {
+            min-height: 42px !important;
+            padding: 0.25rem 0.15rem !important;
+            font-size: 0.66rem !important;
+        }
+        .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
+        .st-key-nav_to_broker_portal_btn button [data-testid="stMarkdownContainer"] p,
+        .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
+            font-size: 0.66rem !important;
+        }
+        .topbar {
+            flex-direction: row !important;
+            align-items: center !important;
+            justify-content: space-between !important;
+        }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+has_home_records = not source_data.empty
+hero_record_value = f"{len(source_data):,}" if has_home_records else "Manual"
+hero_record_note = (
+    "Properties in your local dataset"
+    if has_home_records
+    else "No sample record is required"
+)
+hero_showcase_label = (
+    "DATASET MEDIAN VALUE"
+    if has_home_records
+    else "YOUR VALUATION STUDIO"
+)
+hero_showcase_title = (
+    median_dataset_price_label
+    if has_home_records
+    else "Your next estimate starts here"
+)
+hero_showcase_copy = (
+    "Converted from the local dataset using the published USD-to-INR rate; not live market data."
+    if has_home_records
+    else "Enter your home's details below. Manual valuation is ready even without local sample records."
+)
+hero_first_stat = dataset_demand_label if has_home_records else "Home + land"
+hero_first_stat_label = "Local records" if has_home_records else "Valuation paths"
+hero_second_stat = dataset_growth_label if has_home_records else (
+    "GPS" if usd_inr_rate is not None else "Ready"
+)
+hero_second_stat_label = growth_period_label if has_home_records else (
+    "Location-aware search" if usd_inr_rate is not None else "Location + valuation"
+)
+
+st.markdown(
     f"""
     <div class="hero-shell">
         <div class="hero-copy">
-            <div class="brand">AI • REAL ESTATE INTELLIGENCE</div>
-            <div class="main-title">Smart Property Valuation</div>
+            <div class="brand">AI • YOUR PROPERTY STUDIO</div>
+            <h1 class="main-title">Make your next move<br><span class="hero-accent">with clarity.</span></h1>
             <div class="subtitle">
-                Estimate residential property value using machine learning and structured property information.
+                Explore a property's value, location, and potential in one personal workspace.
             </div>
             <div class="badge-container">
-                <span class="badge">AI Powered</span>
-                <span class="badge">Machine Learning</span>
-                <span class="badge">Instant Valuation</span>
+                <span class="badge">Instant property estimate</span>
+                <span class="badge">Location-aware search</span>
+                <span class="badge">Market insights</span>
             </div>
             <div class="metric-grid">
                 <div class="metric-card">
-                    <span class="metric-label">Dataset listings</span>
-                    <span class="metric-value">{len(source_data):,}</span>
-                    <span class="metric-trend">Local property records</span>
+                    <span class="metric-label">{'Properties indexed' if has_home_records else 'Valuation mode'}</span>
+                    <span class="metric-value">{hero_record_value}</span>
+                    <span class="metric-trend">{hero_record_note}</span>
                 </div>
                 <div class="metric-card">
-                    <span class="metric-label">Valuation interval</span>
+                    <span class="metric-label">Estimate range</span>
                     <span class="metric-value">90%</span>
                     <span class="metric-trend">Held-out residual estimate</span>
                 </div>
@@ -2385,18 +2648,18 @@ st.markdown(
         </div>
         <div class="showcase-card">
             <div>
-                <div class="mini-label">Dataset median value</div>
-                <div class="mini-title">{median_dataset_price_label}</div>
-                <div class="mini-copy">Converted from the local dataset using the published USD-to-INR rate; not live market data.</div>
+                <div class="mini-label">{hero_showcase_label}</div>
+                <div class="mini-title">{hero_showcase_title}</div>
+                <div class="mini-copy">{hero_showcase_copy}</div>
             </div>
             <div class="mini-stats">
                 <div class="mini-box">
-                    <span class="mini-number">{dataset_demand_label}</span>
-                    <span class="mini-text">Demand · dataset records</span>
+                    <span class="mini-number">{hero_first_stat}</span>
+                    <span class="mini-text">{hero_first_stat_label}</span>
                 </div>
                 <div class="mini-box">
-                    <span class="mini-number">{dataset_growth_label}</span>
-                    <span class="mini-text">{growth_period_label}</span>
+                    <span class="mini-number">{hero_second_stat}</span>
+                    <span class="mini-text">{hero_second_stat_label}</span>
                 </div>
             </div>
         </div>
@@ -2447,32 +2710,57 @@ with left_column:
         )
 
         if asset_type == "Home":
-            property_options = [
-                format_home_property_option(row_key)
-                for row_key in data["_row_key"]
-            ]
             requested_listing = st.session_state.pop(
                 "_requested_nearby_listing",
                 None,
             )
-            if requested_listing and requested_listing[0] == "Home":
-                st.session_state["home_property_record"] = property_options[
-                    requested_listing[1]
-                ]
-            property_key = st.selectbox(
-                "Property record",
-                options=property_options,
-                key="home_property_record",
-                on_change=clear_live_listing_selection,
-            )
-            row_position = property_options.index(property_key)
-            selected_property = data.iloc[row_position]
-            source_identifier = selected_property.get("id")
-            if pd.isna(source_identifier):
-                dataset_identifier = f"row-{row_position + 1}"
+            if data.empty:
+                property_key = "Manual property entry"
+                selected_property = pd.Series(
+                    {
+                        "id": None,
+                        "price": 0.0,
+                        "sqft_living": 1450.0,
+                        "bedrooms": 3.0,
+                        "bathrooms": 2.0,
+                        "house_age": 0.0,
+                        "location_score": 5.0,
+                        "lat": 12.9716,
+                        "long": 77.5946,
+                        "area_name": "Bengaluru",
+                        "city": "Bengaluru",
+                    }
+                )
+                source_identifier = None
+                dataset_identifier = "manual-entry"
+                property_label = property_key
+                st.caption(
+                    "No local home records are loaded. Enter property details "
+                    "manually below to get a valuation."
+                )
             else:
-                dataset_identifier = normalize_property_id(source_identifier)
-            property_label = property_key
+                property_options = [
+                    format_home_property_option(row_key)
+                    for row_key in data["_row_key"]
+                ]
+                if requested_listing and requested_listing[0] == "Home":
+                    st.session_state["home_property_record"] = property_options[
+                        requested_listing[1]
+                    ]
+                property_key = st.selectbox(
+                    "Property record",
+                    options=property_options,
+                    key="home_property_record",
+                    on_change=clear_live_listing_selection,
+                )
+                row_position = property_options.index(property_key)
+                selected_property = data.iloc[row_position]
+                source_identifier = selected_property.get("id")
+                if pd.isna(source_identifier):
+                    dataset_identifier = f"row-{row_position + 1}"
+                else:
+                    dataset_identifier = normalize_property_id(source_identifier)
+                property_label = property_key
         else:
             land_property_options = [
                 (
@@ -2608,8 +2896,8 @@ if (
 
 st.markdown("**Find an area or use your current location**")
 st.caption(
-    "Search by city, neighborhood, ZIP code, or address, or detect your device "
-    "location. If access is denied, the selected neighborhood center remains active."
+    "Search by area, city, ZIP code, or address, or use your device location. "
+    "If access is blocked, the selected area remains active."
 )
 
 gps_data = browser_geolocation(
@@ -3012,181 +3300,23 @@ st.write("")
 
 with st.container(border=True):
     st.markdown(
-        '<div class="section-title">Property Gallery</div>',
+        '<div class="section-title">Property photo</div>',
         unsafe_allow_html=True
     )
-
-    images = get_property_images(dataset_identifier)
-    photo_category = st.selectbox(
-        "Category for captured photos",
-        options=["Exterior", "Kitchen", "Living room", "Bedroom", "Bathroom", "Land / site", "Other"],
-    )
-    if images:
-        st.markdown(
-            f'<div class="section-description">{len(images)} property image(s) available</div>',
-            unsafe_allow_html=True
-        )
-        image_columns = st.columns(min(len(images), 3))
-        for index, image_path in enumerate(images):
-            with image_columns[index % 3]:
-                st.image(
-                    image_path,
-                    caption=os.path.basename(image_path),
-                    use_container_width=True
-                )
-                with open(image_path, "rb") as image_file:
-                    render_photo_quality_badge(image_file.read())
-    else:
-        st.caption("No gallery images are available for this dataset record.")
-
-    if image_only_property_ids:
-        with st.expander("Images for records without valuation data", expanded=False):
-            image_only_id = st.selectbox(
-                "Property ID",
-                options=image_only_property_ids,
-                key="image_only_property_id",
-            )
-            st.caption(
-                f"Property ID {image_only_id} has linked photos, but its property "
-                "details are blank, so it is not available for valuation yet."
-            )
-            image_only_images = get_property_images(image_only_id)
-            image_only_columns = st.columns(min(len(image_only_images), 3))
-            for index, image_path in enumerate(image_only_images):
-                with image_only_columns[index % len(image_only_columns)]:
-                    st.image(
-                        image_path,
-                        caption=os.path.basename(image_path),
-                        use_container_width=True,
-                    )
-                    with open(image_path, "rb") as image_file:
-                        render_photo_quality_badge(image_file.read())
-
-    st.info(
-        "For Android camera capture, use the HTTPS ngrok URL and allow camera access in your browser. "
-        "This improves on-site inspection quality and field valuation accuracy."
-    )
-
-    uploaded_images = st.file_uploader(
-        "Add property photos",
-        type=["jpg", "jpeg", "png", "webp"],
-        accept_multiple_files=True,
-        key="valuation_images",
-    )
     camera_photo = st.camera_input(
-        "Capture a live property or land photo",
+        "Take a live property photo for valuation (optional)",
         key="camera_photo",
     )
+    inspection_photos = []
     if camera_photo:
-        st.caption("Camera snapshot ready for analysis with the next valuation.")
-
-    selected_land_sample_photos = []
-    if asset_type == "Land":
-        sample_land_photo_paths = {
-            label: os.path.join(images_folder, "land_samples", filename)
-            for label, filename in [
-                ("Bare soil plot (synthetic demo)", "sample_bare_plot.jpg"),
-                ("Grassy plot (synthetic demo)", "sample_grassy_plot.jpg"),
-                ("Roadside plot (synthetic demo)", "sample_roadside_plot.jpg"),
-            ]
-        }
-        sample_land_photo_paths = {
-            label: path
-            for label, path in sample_land_photo_paths.items()
-            if os.path.isfile(path)
-        }
-        if sample_land_photo_paths:
-            selected_land_sample_photos = st.multiselect(
-                "Optional sample land photos for demo analysis",
-                options=list(sample_land_photo_paths),
-                help=(
-                    "These generated illustrations demonstrate land-photo cues. "
-                    "They are not photos of your selected property."
-                ),
-                key="land_sample_photos",
-            )
-            if selected_land_sample_photos:
-                st.info(
-                    "Synthetic demo images will be analyzed alongside any photos "
-                    "you uploaded. They provide visual cues only and do not change "
-                    "the land model's price estimate."
-                )
-                sample_columns = st.columns(
-                    min(len(selected_land_sample_photos), 3)
-                )
-                for index, label in enumerate(selected_land_sample_photos):
-                    with sample_columns[index % len(sample_columns)]:
-                        st.image(
-                            sample_land_photo_paths[label],
-                            caption=label,
-                            use_container_width=True,
-                        )
-                        with open(sample_land_photo_paths[label], "rb") as sample_file:
-                            render_photo_quality_badge(sample_file.read())
-
-    inspection_photos = [
-        {
-            "filename": image.name,
-            "category": photo_category,
-            "content": image.getvalue(),
-        }
-        for image in uploaded_images
-    ]
-    if camera_photo:
+        photo_content = camera_photo.getvalue()
         inspection_photos.append({
             "filename": "camera-capture.jpg",
-            "category": photo_category,
-            "content": camera_photo.getvalue(),
+            "category": "Property photo",
+            "content": photo_content,
         })
-    if not inspection_photos:
-        for image_path in images:
-            with open(image_path, "rb") as image_file:
-                inspection_photos.append({
-                    "filename": os.path.basename(image_path),
-                    "category": "Existing property gallery",
-                    "content": image_file.read(),
-                })
-
-    if uploaded_images or camera_photo:
-        st.markdown("**Photo quality preview**")
-        photo_columns = st.columns(min(len(inspection_photos), 3))
-        for index, photo in enumerate(inspection_photos):
-            if photo.get("category") == "Existing property gallery":
-                continue
-            with photo_columns[index % len(photo_columns)]:
-                st.image(
-                    photo["content"],
-                    caption=photo["filename"],
-                    use_container_width=True,
-                )
-                render_photo_quality_badge(photo["content"])
-
-    render_room_measurement(inspection_photos, dataset_identifier)
-
-    if st.button("Save inspection locally"):
-        try:
-            saved_inspection = save_inspection(
-                {
-                    "asset_type": asset_type,
-                    "property_record": property_label,
-                    "location": st.session_state.location_query,
-                    "latitude": float(st.session_state.selected_lat),
-                    "longitude": float(st.session_state.selected_lon),
-                    "area_sqft": float(area),
-                    "area_kind": "living area" if asset_type == "Home" else "plot area",
-                    "bedrooms": int(bedrooms) if asset_type == "Home" else None,
-                    "bathrooms": float(bathrooms) if asset_type == "Home" else None,
-                    "property_age_years": int(age) if asset_type == "Home" else None,
-                    "location_score": int(location_score),
-                    **land_details,
-                },
-                inspection_photos,
-            )
-            st.success(
-                f"Inspection saved locally with {len(saved_inspection['photos'])} photo(s)."
-            )
-        except Exception as e:
-            st.error(f"Could not save inspection: {e}")
+        st.image(photo_content, caption="Captured property photo", use_container_width=True)
+        render_photo_quality_badge(photo_content)
 
 st.write("")
 
@@ -3196,7 +3326,7 @@ with st.container(border=True):
     action_description = (
         "Estimate land value per square foot and total parcel value using the dedicated land model."
         if asset_type == "Land"
-        else "Analyze the selected photos and property details."
+        else "Use the entered property details and optional camera photo."
     )
     st.markdown(f'<div class="section-title">{action_title}</div>', unsafe_allow_html=True)
     st.markdown(
@@ -3210,11 +3340,6 @@ with st.container(border=True):
         disabled=location_score_uncalculated,
     ):
         photo_sources = [photo["content"] for photo in inspection_photos]
-        if asset_type == "Land":
-            for label in selected_land_sample_photos:
-                sample_path = sample_land_photo_paths[label]
-                with open(sample_path, "rb") as sample_file:
-                    photo_sources.append(sample_file.read())
         visual_analysis = None
         if photo_sources:
             try:
@@ -3473,17 +3598,6 @@ with st.container(border=True):
                         if visual_analysis
                         else None
                     ),
-                    "visual_photo_analyses": (
-                        [
-                            {
-                                "room_type": photo_result.get("room_type"),
-                                "quality_score": photo_result.get("quality_score"),
-                            }
-                            for photo_result in visual_analysis.get("photos", [])
-                        ][:len(inspection_photos)]
-                        if visual_analysis
-                        else []
-                    ),
                 }
                 st.session_state.pop("generated_ai_listing", None)
                 if usd_inr_rate is not None:
@@ -3500,17 +3614,6 @@ with st.container(border=True):
                     st.error(
                         "The prediction was calculated, but its INR value cannot be "
                         "shown until the exchange-rate service is available."
-                    )
-                if feature_contributions and usd_inr_rate is not None:
-                    st.markdown("**TreeSHAP value drivers (this estimate)**")
-                    st.caption(
-                        "Positive contributions raise this estimate; negative "
-                        "contributions lower it."
-                    )
-                    render_feature_contributions(
-                        feature_contributions,
-                        usd_inr_rate,
-                        key="valuation_feature_contributions",
                     )
         if visual_analysis and asset_type == "Land":
             land_cues = visual_analysis.get("land_visual_cues", {})
@@ -3561,95 +3664,21 @@ with st.container(border=True):
 with right_column:
 
     st.write("")
-
-    with st.expander("Saved inspections", expanded=False):
-        saved_records = list_inspections()
-        if not saved_records:
-            st.caption("No inspection sessions have been saved yet.")
-        else:
-            record_options = {
-                f"{record['created_at']} · {record['asset_type']} · {record['location']} · {record['inspection_id'][:8]}": record
-                for record in saved_records
-            }
-            selected_record_label = st.selectbox(
-                "Inspection session",
-                options=list(record_options),
-                key="saved_inspection_record",
-            )
-            selected_record = record_options[selected_record_label]
-            st.caption(f"{len(selected_record['photos'])} saved photo(s)")
-            if selected_record["photos"]:
-                saved_photo_columns = st.columns(min(3, len(selected_record["photos"])))
-                session_dir = DEFAULT_INSPECTIONS_DIR / selected_record["inspection_id"]
-                for photo_index, photo in enumerate(selected_record["photos"]):
-                    with saved_photo_columns[photo_index % len(saved_photo_columns)]:
-                        st.image(
-                            str(session_dir / photo["file"]),
-                            caption=photo["category"],
-                            use_container_width=True,
-                        )
-            st.download_button(
-                "Download inspection metadata",
-                data=json.dumps(selected_record, indent=2, ensure_ascii=False),
-                file_name=f"inspection-{selected_record['inspection_id']}.json",
-                mime="application/json",
-            )
-
-
 if (
     st.session_state.selected_lat is not None
     and st.session_state.selected_lon is not None
 ):
     st.write("")
 
-
-    # ABOUT PROJECT
-
-    with st.container(border=True):
-
-        st.markdown(
-            '<div class="section-title">About the Project</div>',
-            unsafe_allow_html=True
-        )
-
-        st.markdown(
-            """
-            <div class="section-description">
-
-            This application demonstrates an AI-based
-            real-estate valuation system.
-
-            The valuation combines numeric property features with ResNet photo
-            features when photos are available. An optional OpenStreetMap
-            micro-location score summarizes amenities within 1.5 km:
-
-            <br>
-
-            • sqft_living, bedrooms, and bathrooms<br>
-            • house_age and location coordinates (lat, long)<br>
-            • Other numeric dataset features and the editable location score
-
-            <br>
-
-            Parking is not present in the dataset. Nearby sales comparables come
-            from local historical records and are not live listings.
-
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-
 st.write("")
-nearby_tab, report_tab, photo_analysis_tab, photo_preview_tab, ai_studio_tab, market_tab, investment_tab, inspection_tab = st.tabs(
+nearby_tab, report_tab, photo_analysis_tab, ai_studio_tab, market_tab, investment_tab = st.tabs(
     [
         "🏡 Nearby Properties & Land for Sale",
         "Valuation",
         "📸 AI Photo Analysis",
-        "Photo Preview",
         "AI Studio",
         "Market Trends",
         "Investment Calculator",
-        "Inspection Logs",
     ]
 )
 
@@ -3689,10 +3718,84 @@ with nearby_tab:
     )
 
 with broker_subtab:
+    st.caption(
+        "Search broker-uploaded properties near your device. Allow location "
+        "access when your browser asks, or choose Search near this property on "
+        "a listing card."
+    )
+    broker_search_gps = browser_geolocation(
+        key="broker_listings_search_geolocation",
+        default={"status": "idle"},
+    )
+    if (
+        isinstance(broker_search_gps, dict)
+        and broker_search_gps.get("status") == "success"
+    ):
+        request_id = broker_search_gps.get("request_id")
+        if request_id != st.session_state.get(
+            "_broker_listings_last_gps_request_id"
+        ):
+            st.session_state["_broker_listings_last_gps_request_id"] = request_id
+            try:
+                gps_latitude = float(broker_search_gps.get("latitude"))
+                gps_longitude = float(broker_search_gps.get("longitude"))
+            except (TypeError, ValueError, OverflowError):
+                st.error("The browser returned invalid GPS coordinates.")
+            else:
+                if (
+                    np.isfinite(gps_latitude)
+                    and np.isfinite(gps_longitude)
+                    and -90 <= gps_latitude <= 90
+                    and -180 <= gps_longitude <= 180
+                ):
+                    st.session_state["_broker_listings_search_coordinates"] = (
+                        gps_latitude,
+                        gps_longitude,
+                    )
+                    st.session_state["_broker_listings_search_label"] = (
+                        "your current GPS location"
+                    )
+                    st.success("Broker listings search updated to your current location.")
+                else:
+                    st.error("The browser returned coordinates outside the valid range.")
+    elif (
+        isinstance(broker_search_gps, dict)
+        and broker_search_gps.get("status") == "error"
+    ):
+        request_id = broker_search_gps.get("request_id")
+        if request_id != st.session_state.get(
+            "_broker_listings_last_gps_request_id"
+        ):
+            st.session_state["_broker_listings_last_gps_request_id"] = request_id
+            st.session_state.pop("_broker_listings_search_coordinates", None)
+            st.session_state.pop("_broker_listings_search_label", None)
+            st.warning(
+                f"{broker_search_gps.get('message', 'Location access failed')} "
+                "Using the selected search location instead."
+            )
+
+    broker_search_coordinates = st.session_state.get(
+        "_broker_listings_search_coordinates"
+    )
+    if broker_search_coordinates:
+        broker_search_latitude, broker_search_longitude = broker_search_coordinates
+        broker_search_location_label = st.session_state.get(
+            "_broker_listings_search_label",
+            "your current GPS location",
+        )
+        st.caption(
+            f"Searching broker listings near {broker_search_location_label} "
+            f"({broker_search_latitude:.5f}, {broker_search_longitude:.5f})."
+        )
+    else:
+        broker_search_latitude = nearby_latitude
+        broker_search_longitude = nearby_longitude
+        st.caption(f"Search center: {nearby_location_name}.")
+
     from broker_portal_ui import render_broker_listings_in_dashboard
     render_broker_listings_in_dashboard(
-        target_lat=nearby_latitude,
-        target_lon=nearby_longitude,
+        target_lat=broker_search_latitude,
+        target_lon=broker_search_longitude,
         radius_km=radius_km,
         usd_inr_rate=usd_inr_rate,
     )
@@ -4011,17 +4114,6 @@ with report_tab:
         )
         if finish_score:
             st.metric("Property finish & lighting score", finish_score)
-        if last_valuation["feature_contributions"] and usd_inr_rate is not None:
-            st.markdown("**TreeSHAP value drivers**")
-            st.caption(
-                "Positive contributions raise this estimate; negative "
-                "contributions lower it."
-            )
-            render_feature_contributions(
-                last_valuation["feature_contributions"],
-                usd_inr_rate,
-                key="report_feature_contributions",
-            )
         if usd_inr_rate is not None:
             try:
                 summary_pdf = generate_valuation_summary_pdf(
@@ -4147,64 +4239,6 @@ with report_tab:
 with photo_analysis_tab:
     from photo_analyzer import render_photo_analysis_ui
     render_photo_analysis_ui()
-
-with photo_preview_tab:
-    st.subheader("Interactive property photo preview")
-    latest_photo_valuation = st.session_state.get("last_valuation")
-    if latest_photo_valuation and latest_photo_valuation.get("photos"):
-        preview_photos = latest_photo_valuation["photos"]
-        preview_analyses = latest_photo_valuation.get(
-            "visual_photo_analyses",
-            [],
-        )
-        st.caption(
-            f"Latest valuation: {latest_photo_valuation['property_name']} · "
-            f"{len(preview_photos)} image(s)"
-        )
-    else:
-        preview_photos = inspection_photos
-        preview_analyses = []
-
-    if not preview_photos:
-        st.info("Add or select property photos to open the comparison preview.")
-    else:
-        gallery_columns = st.columns(min(3, len(preview_photos)))
-        for index, photo in enumerate(preview_photos):
-            with gallery_columns[index % len(gallery_columns)]:
-                st.image(
-                    photo["content"],
-                    caption=photo.get("filename", f"Property photo {index + 1}"),
-                    use_container_width=True,
-                )
-        preview_options = [
-            f"{index + 1}. {photo.get('filename', 'Property photo')}"
-            for index, photo in enumerate(preview_photos)
-        ]
-        selected_preview = st.selectbox(
-            "Choose a photo for the reveal comparison",
-            preview_options,
-            key="photo_preview_selection",
-        )
-        preview_index = preview_options.index(selected_preview)
-        preview_analysis = (
-            preview_analyses[preview_index]
-            if preview_index < len(preview_analyses)
-            else {}
-        )
-        quality_score = preview_analysis.get("quality_score")
-        if quality_score is None:
-            try:
-                quality_score = cached_photo_quality(
-                    preview_photos[preview_index]["content"]
-                )["quality_score"]
-            except (OSError, ValueError) as error:
-                st.warning(f"Could not rate this photo's image quality: {error}")
-        render_image_comparison(
-            preview_photos[preview_index]["content"],
-            preview_analysis.get("room_type"),
-            quality_score,
-            preview_index,
-        )
 
 with ai_studio_tab:
     st.subheader("AI property listing & renovation studio")
@@ -4810,49 +4844,6 @@ with investment_tab:
                     "ROI relative to an initial down payment is undefined when the "
                     "down payment is 0%; the 10-year cash-flow projection is still shown."
                 )
-
-with inspection_tab:
-    st.subheader("Inspection logs")
-    saved_records = list_inspections()
-    if not saved_records:
-        st.info("No inspection sessions have been saved yet.")
-    else:
-        record_options = {
-            (
-                f"{record['created_at']} · {record['asset_type']} · "
-                f"{record['location']} · {record['inspection_id'][:8]}"
-            ): record
-            for record in saved_records
-        }
-        selected_record_label = st.selectbox(
-            "Inspection session",
-            options=list(record_options),
-            key="tab_inspection_record",
-        )
-        selected_record = record_options[selected_record_label]
-        st.caption(
-            f"{selected_record['asset_type']} · {selected_record['location']} · "
-            f"{len(selected_record['photos'])} saved photo(s)"
-        )
-        if selected_record["photos"]:
-            saved_photo_columns = st.columns(
-                min(3, len(selected_record["photos"]))
-            )
-            session_dir = DEFAULT_INSPECTIONS_DIR / selected_record["inspection_id"]
-            for photo_index, photo in enumerate(selected_record["photos"]):
-                with saved_photo_columns[photo_index % len(saved_photo_columns)]:
-                    st.image(
-                        str(session_dir / photo["file"]),
-                        caption=photo["category"],
-                        use_container_width=True,
-                    )
-        st.download_button(
-            "Download inspection metadata",
-            data=json.dumps(selected_record, indent=2, ensure_ascii=False),
-            file_name=f"inspection-{selected_record['inspection_id']}.json",
-            mime="application/json",
-            key="tab_inspection_download",
-        )
 
 # ============================================================
 # FOOTER

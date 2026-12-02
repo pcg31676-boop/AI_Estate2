@@ -30,123 +30,11 @@ PHOTOS_DIR = BROKER_DATA_DIR / "photos"
 
 
 def init_broker_storage():
-    """Ensure broker data directories and index file exist with sample seed data."""
+    """Ensure broker data directories and the listings index exist."""
     BROKER_DATA_DIR.mkdir(parents=True, exist_ok=True)
     PHOTOS_DIR.mkdir(parents=True, exist_ok=True)
-
     if not LISTINGS_FILE.exists():
-        # Populate with initial high-quality broker listings in major tech hubs
-        sample_listings = [
-            {
-                "listing_id": "BRK-2026-BLR01",
-                "title": "Luxury 3 BHK Sky Villa with Private Deck",
-                "property_type": "Apartment / Flat",
-                "listing_type": "For Sale",
-                "price_inr": 18500000,
-                "bedrooms": 3,
-                "bathrooms": 3,
-                "balconies": 2,
-                "area_sqft": 2150.0,
-                "furnishing": "Semi-Furnished",
-                "floor": 14,
-                "total_floors": 24,
-                "property_age": 2,
-                "amenities": ["Covered Parking", "24/7 Security", "Power Backup", "Gym", "Swimming Pool", "Club House", "Children Play Area"],
-                "latitude": 12.9352,
-                "longitude": 77.6245,
-                "address": "4th Block, 80 Feet Road, Koramangala",
-                "city": "Bengaluru",
-                "state": "Karnataka",
-                "pincode": "560034",
-                "broker_name": "Vikram Malhotra",
-                "broker_phone": "+91 98450 12345",
-                "broker_email": "vikram@primeestates.in",
-                "broker_agency": "Prime Realty Advisors",
-                "rera_id": "PRM/KA/RERA/1251/310/AG/210423/001890",
-                "status": "Active",
-                "photo_files": ["sample_broker_1.jpg"],
-                "primary_photo": "sample_broker_1.jpg",
-                "photo_quality_score": 88.5,
-                "photo_stars": 5,
-                "headline": "Premier 3 BHK Sky Villa in the Heart of Koramangala",
-                "description": "Breathtaking panoramic urban views from a private 14th-floor deck. Premium Italian marble flooring, German fittings, EV charging bay, and exclusive clubhouse access.",
-                "created_at": "2026-11-15T10:30:00Z",
-                "views_count": 42,
-            },
-            {
-                "listing_id": "BRK-2026-BLR02",
-                "title": "Contemporary 2 BHK Garden Apartment",
-                "property_type": "Apartment / Flat",
-                "listing_type": "For Sale",
-                "price_inr": 9200000,
-                "bedrooms": 2,
-                "bathrooms": 2,
-                "balconies": 1,
-                "area_sqft": 1280.0,
-                "furnishing": "Furnished",
-                "floor": 3,
-                "total_floors": 12,
-                "property_age": 4,
-                "amenities": ["Covered Parking", "24/7 Security", "Power Backup", "Gym", "Lift", "Jogging Track"],
-                "latitude": 12.9784,
-                "longitude": 77.6408,
-                "address": "12th Main Road, HAL 2nd Stage, Indiranagar",
-                "city": "Bengaluru",
-                "state": "Karnataka",
-                "pincode": "560038",
-                "broker_name": "Pooja Reddy",
-                "broker_phone": "+91 98860 67890",
-                "broker_email": "pooja.reddy@metroliving.co",
-                "broker_agency": "Metro Living Properties",
-                "rera_id": "PRM/KA/RERA/1251/310/AG/220511/002341",
-                "status": "Active",
-                "photo_files": ["sample_broker_2.jpg"],
-                "primary_photo": "sample_broker_2.jpg",
-                "photo_quality_score": 82.0,
-                "photo_stars": 4,
-                "headline": "Fully Furnished Urban Oasis near Indiranagar Metro",
-                "description": "Sunlit east-facing apartment with modern modular kitchen, acoustic double-glazed windows, and walking distance to 100 Feet Road restaurants and cafes.",
-                "created_at": "2026-11-16T14:15:00Z",
-                "views_count": 28,
-            },
-            {
-                "listing_id": "BRK-2026-MYS01",
-                "title": "Independent 4 BHK Heritage Villa with Private Lawn",
-                "property_type": "Independent House / Villa",
-                "listing_type": "For Sale",
-                "price_inr": 14500000,
-                "bedrooms": 4,
-                "bathrooms": 4,
-                "balconies": 3,
-                "area_sqft": 2800.0,
-                "furnishing": "Semi-Furnished",
-                "floor": 1,
-                "total_floors": 2,
-                "property_age": 5,
-                "amenities": ["Covered Parking", "Private Garden", "Solar Water Heating", "Rainwater Harvesting", "Security", "Vaastu Compliant"],
-                "latitude": 12.2866,
-                "longitude": 76.6376,
-                "address": "Kuvempunagar 5th Cross, Near Complex",
-                "city": "Mysuru",
-                "state": "Karnataka",
-                "pincode": "570023",
-                "broker_name": "Suresh Gowda",
-                "broker_phone": "+91 94480 54321",
-                "broker_email": "suresh@mysoreheritagehomes.com",
-                "broker_agency": "Heritage City Realty",
-                "rera_id": "PRM/KA/RERA/1251/310/AG/200315/001120",
-                "status": "Active",
-                "photo_files": ["sample_broker_3.jpg"],
-                "primary_photo": "sample_broker_3.jpg",
-                "photo_quality_score": 85.0,
-                "photo_stars": 4,
-                "headline": "Spacious Vaastu-Compliant 4 BHK Villa in Peaceful Kuvempunagar",
-                "description": "Architect-designed independent villa featuring teakwood doors, expansive landscaped courtyard, two car parks, and tranquil residential surroundings.",
-                "created_at": "2026-11-16T18:00:00Z",
-                "views_count": 19,
-            }
-        ]
-        LISTINGS_FILE.write_text(json.dumps(sample_listings, indent=2, ensure_ascii=False), encoding="utf-8")
+        LISTINGS_FILE.write_text("[]", encoding="utf-8")
 
 
 # Initialize upon module import
@@ -160,6 +48,34 @@ def get_all_broker_listings(status: str | None = None) -> list[dict]:
         data = json.loads(LISTINGS_FILE.read_text(encoding="utf-8"))
         if not isinstance(data, list):
             return []
+        deduplicated = []
+        seen_listing_ids = set()
+        seen_record_keys = set()
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            listing_id = str(item.get("listing_id", "")).strip()
+            if listing_id and listing_id in seen_listing_ids:
+                continue
+            record_key = (
+                str(item.get("title", "")).strip().lower(),
+                str(item.get("address", "")).strip().lower(),
+                str(item.get("price_inr", "")).strip(),
+            )
+            if not listing_id:
+                if record_key in seen_record_keys:
+                    continue
+            else:
+                seen_listing_ids.add(listing_id)
+            seen_record_keys.add(record_key)
+            item["photo_files"] = list(dict.fromkeys(item.get("photo_files", [])))
+            deduplicated.append(item)
+        if deduplicated != data:
+            LISTINGS_FILE.write_text(
+                json.dumps(deduplicated, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        data = deduplicated
         if status:
             data = [item for item in data if item.get("status") == status]
         return sorted(data, key=lambda x: x.get("created_at", ""), reverse=True)
@@ -194,11 +110,16 @@ def save_broker_listing(
     saved_photo_names = []
     primary_photo_name = None
     photo_quality_scores = []
+    seen_photo_hashes = set()
 
     for idx, photo in enumerate(photos, start=1):
         content = photo.get("bytes")
         if not content:
             continue
+        photo_hash = __import__("hashlib").sha256(content).hexdigest()
+        if photo_hash in seen_photo_hashes:
+            continue
+        seen_photo_hashes.add(photo_hash)
         orig_name = photo.get("filename", f"photo_{idx}.jpg")
         ext = Path(orig_name).suffix.lower()
         if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
@@ -268,6 +189,35 @@ def update_broker_listing_status(listing_id: str, new_status: str) -> bool:
     if updated:
         LISTINGS_FILE.write_text(json.dumps(all_listings, indent=2, ensure_ascii=False), encoding="utf-8")
     return updated
+
+
+def update_broker_listing_location(
+    listing_id: str,
+    latitude: float,
+    longitude: float,
+) -> bool:
+    """Update a listing's GPS coordinates after validating their geographic range."""
+    latitude = float(latitude)
+    longitude = float(longitude)
+    if (
+        not np.isfinite(latitude)
+        or not np.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        raise ValueError("Latitude or longitude is outside the valid geographic range.")
+
+    all_listings = get_all_broker_listings()
+    for item in all_listings:
+        if item.get("listing_id") == listing_id:
+            item["latitude"] = latitude
+            item["longitude"] = longitude
+            LISTINGS_FILE.write_text(
+                json.dumps(all_listings, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            return True
+    return False
 
 
 def get_nearby_broker_listings(
