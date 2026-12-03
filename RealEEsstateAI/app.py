@@ -2523,7 +2523,6 @@ st.markdown(
     """
     <style>
     .st-key-nav_home_btn button,
-    .st-key-nav_to_broker_portal_btn button,
     .st-key-logout_btn button {
         box-sizing: border-box;
         width: 100% !important;
@@ -2536,8 +2535,7 @@ st.markdown(
         color: #FFFFFF !important;
         -webkit-text-fill-color: #FFFFFF !important;
     }
-    .st-key-nav_home_btn button,
-    .st-key-nav_to_broker_portal_btn button {
+    .st-key-nav_home_btn button {
         background: linear-gradient(135deg, #176b68, #164f62) !important;
         border: 1px solid rgba(148, 212, 202, 0.2) !important;
     }
@@ -2546,7 +2544,6 @@ st.markdown(
         border: 1px solid rgba(153, 200, 255, 0.28) !important;
     }
     .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
-    .st-key-nav_to_broker_portal_btn button [data-testid="stMarkdownContainer"] p,
     .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
         margin: 0;
         width: 100%;
@@ -2561,14 +2558,12 @@ st.markdown(
     }
     @media (max-width: 768px) {
         .st-key-nav_home_btn button,
-        .st-key-nav_to_broker_portal_btn button,
         .st-key-logout_btn button {
             min-height: 42px !important;
             padding: 0.25rem 0.15rem !important;
             font-size: 0.66rem !important;
         }
         .st-key-nav_home_btn button [data-testid="stMarkdownContainer"] p,
-        .st-key-nav_to_broker_portal_btn button [data-testid="stMarkdownContainer"] p,
         .st-key-logout_btn button [data-testid="stMarkdownContainer"] p {
             font-size: 0.66rem !important;
         }
@@ -3001,19 +2996,71 @@ if (
     )
     latitude = float(st.session_state.selected_lat)
     longitude = float(st.session_state.selected_lon)
+    map_controls_col1, map_controls_col2 = st.columns(2)
+    with map_controls_col1:
+        broker_map_radius_km = st.select_slider(
+            "Nearby property radius",
+            options=[1.5, 3.0, 5.0, 10.0, 20.0],
+            value=5.0,
+            format_func=lambda value: f"{value:.1f} km",
+            key="location_map_broker_radius_km",
+        )
+    with map_controls_col2:
+        broker_map_listing_filter = st.selectbox(
+            "Show broker listings",
+            ["All", "For Sale", "For Rent"],
+            key="location_map_broker_listing_filter",
+        )
+
+    import broker_manager
+
+    nearby_broker_listings = broker_manager.get_nearby_broker_listings(
+        latitude,
+        longitude,
+        radius_km=broker_map_radius_km,
+    )
+    sale_count = sum(
+        "sale" in str(item.get("listing_type", "")).casefold()
+        for item in nearby_broker_listings
+    )
+    rent_count = sum(
+        "rent" in str(item.get("listing_type", "")).casefold()
+        for item in nearby_broker_listings
+    )
+    if broker_map_listing_filter == "For Sale":
+        map_broker_listings = [
+            item
+            for item in nearby_broker_listings
+            if "sale" in str(item.get("listing_type", "")).casefold()
+        ]
+    elif broker_map_listing_filter == "For Rent":
+        map_broker_listings = [
+            item
+            for item in nearby_broker_listings
+            if "rent" in str(item.get("listing_type", "")).casefold()
+        ]
+    else:
+        map_broker_listings = nearby_broker_listings
+
+    st.caption(
+        f"Active broker listings within {broker_map_radius_km:.1f} km: "
+        f"{sale_count} for sale · {rent_count} for rent."
+    )
+    if not map_broker_listings:
+        st.info(
+            f"No active broker listings found for {broker_map_listing_filter.lower()} "
+            f"within {broker_map_radius_km:.1f} km of this location."
+        )
+
     location_map = folium.Map(
         location=[
             latitude,
             longitude,
         ],
-        zoom_start=17,
+        zoom_start=15,
         tiles=None,
         control_scale=True,
     )
-    folium.TileLayer(
-        "OpenStreetMap",
-        name="Street map",
-    ).add_to(location_map)
     folium.TileLayer(
         tiles=(
             "https://server.arcgisonline.com/ArcGIS/rest/services/"
@@ -3021,6 +3068,20 @@ if (
         ),
         attr="Tiles © Esri",
         name="Satellite imagery",
+        show=True,
+    ).add_to(location_map)
+    folium.TileLayer(
+        "OpenStreetMap",
+        name="Street map",
+        show=False,
+    ).add_to(location_map)
+    folium.Circle(
+        [latitude, longitude],
+        radius=broker_map_radius_km * 1000,
+        color="#10b981",
+        weight=1.5,
+        fill=False,
+        tooltip=f"Nearby property search radius: {broker_map_radius_km:.1f} km",
     ).add_to(location_map)
     folium.Marker(
         location=[
@@ -3031,6 +3092,51 @@ if (
         popup=location_label,
         icon=folium.Icon(color="blue", icon="home", prefix="fa"),
     ).add_to(location_map)
+
+    map_bounds = [[latitude, longitude]]
+    for listing in map_broker_listings:
+        listing_latitude = float(listing["latitude"])
+        listing_longitude = float(listing["longitude"])
+        listing_type = str(
+            listing.get("listing_type", "Availability not specified")
+        )
+        if "sale" in listing_type.casefold():
+            marker_color = "green"
+        elif "rent" in listing_type.casefold():
+            marker_color = "purple"
+        else:
+            marker_color = "gray"
+        listing_title = escape(str(listing.get("title", "Broker property")))
+        listing_address = escape(
+            ", ".join(
+                str(value).strip()
+                for value in (
+                    listing.get("address"),
+                    listing.get("city"),
+                    listing.get("pincode"),
+                )
+                if value
+            )
+        )
+        listing_popup = (
+            f"<b>{listing_title}</b><br>"
+            f"{escape(listing_type)} · "
+            f"{escape(format_indian_rupees(float(listing.get('price_inr', 0))))}<br>"
+            f"{listing_address}<br>"
+            f"{listing.get('bedrooms', 'N/A')} BHK · "
+            f"{float(listing.get('area_sqft', 0)):,.0f} sq.ft.<br>"
+            f"{listing.get('distance_km', 0):.2f} km away"
+        )
+        folium.Marker(
+            [listing_latitude, listing_longitude],
+            tooltip=f"{listing_type}: {listing_title}",
+            popup=folium.Popup(listing_popup, max_width=320),
+            icon=folium.Icon(color=marker_color, icon="home", prefix="fa"),
+        ).add_to(location_map)
+        map_bounds.append([listing_latitude, listing_longitude])
+
+    if len(map_bounds) > 1:
+        location_map.fit_bounds(map_bounds)
     folium.LayerControl(collapsed=True).add_to(location_map)
     st_folium(
         location_map,
@@ -3721,7 +3827,7 @@ with broker_subtab:
     st.caption(
         "Search broker-uploaded properties near your device, or search active "
         "broker listings by location or details below. Allow location access "
-        "when your browser asks, or choose Search near this property on a listing card."
+        "when your browser asks, or choose Search this property & show map on a listing card."
     )
     broker_search_gps = browser_geolocation(
         key="broker_listings_search_geolocation",

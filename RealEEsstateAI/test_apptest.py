@@ -40,6 +40,9 @@ assert "Your next estimate starts here" in hero_content, (
 # Verify user navbar rendered
 logout_buttons = [btn for btn in at_auth.button if btn.key == "logout_btn"]
 assert len(logout_buttons) == 1, "Logout button must be rendered on user navbar"
+assert not any(
+    btn.key == "nav_to_broker_portal_btn" for btn in at_auth.button
+), "The Broker shortcut must not appear on the user navbar"
 print("✔ User navbar active with Logout button")
 
 # Verify user dashboard tabs. Broker publishing is available on its dedicated
@@ -66,20 +69,30 @@ assert any(
 search_listing_button = next(
     (
         button for button in at_auth.button
-        if button.label == "Search near this property"
+        if button.label == "Search nearby properties"
     ),
     None,
 )
 assert search_listing_button is not None, (
-    "Broker listing cards must allow searching around the uploaded property location"
+    "Broker listing cards must search the selected radius and show nearby properties"
 )
 search_listing_button.click().run()
 assert not at_auth.exception, (
-    f"Searching near a broker listing threw an exception: {at_auth.exception}"
+    f"Searching and showing a broker listing map threw an exception: {at_auth.exception}"
 )
 assert len(at_auth.session_state["_broker_listings_search_coordinates"]) == 2, (
     "Searching near a broker listing must use its GPS coordinates"
 )
+assert at_auth.session_state["_broker_listing_search_mode"] == "nearby", (
+    "Choosing a listing must activate its nearby-property search"
+)
+assert "_broker_location_map_listing_key" in at_auth.session_state, (
+    "The selected broker listing must be shown on a map"
+)
+assert any(
+    "Property location and surrounding area" in item.value
+    for item in at_auth.markdown
+), "The selected broker listing must render its location map section"
 assert not any(box.label == "Property record" for box in at_auth.selectbox), (
     "The home dataset selector must be hidden when no home records are loaded"
 )

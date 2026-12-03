@@ -31,6 +31,33 @@ class BrokerLocationTests(unittest.TestCase):
         _store_broker_pin(state, 12.97, 77.59)
         self.assertFalse(_is_new_broker_map_click(state, 14.45, 75.92))
 
+    def test_map_clicks_can_be_tracked_independently_per_listing(self):
+        state = {}
+        self.assertTrue(
+            _is_new_broker_map_click(
+                state,
+                14.45,
+                75.92,
+                state_key="_listing_a_map_click",
+            )
+        )
+        self.assertTrue(
+            _is_new_broker_map_click(
+                state,
+                14.45,
+                75.92,
+                state_key="_listing_b_map_click",
+            )
+        )
+        self.assertFalse(
+            _is_new_broker_map_click(
+                state,
+                14.45,
+                75.92,
+                state_key="_listing_a_map_click",
+            )
+        )
+
     def test_coordinate_update_persists_only_valid_gps(self):
         listing = {
             "listing_id": "BRK-TEST-LOCATION",
@@ -94,6 +121,33 @@ class BrokerLocationTests(unittest.TestCase):
         self.assertEqual(
             _filter_broker_listings_by_query(listings, "no matching area"),
             [],
+        )
+
+    def test_seeded_davangere_listings_are_not_mapped_to_bengaluru(self):
+        davangere_listings = broker_manager.get_nearby_broker_listings(
+            14.4667,
+            75.9167,
+            radius_km=5.0,
+        )
+        bengaluru_listings = broker_manager.get_nearby_broker_listings(
+            12.9716,
+            77.5946,
+            radius_km=5.0,
+        )
+
+        davangere_seed_ids = {
+            "BRK-20261201-8953A3",
+            "BRK-20261201-1B1F23",
+        }
+        self.assertTrue(
+            davangere_seed_ids.issubset(
+                {item["listing_id"] for item in davangere_listings}
+            )
+        )
+        self.assertFalse(
+            davangere_seed_ids.intersection(
+                {item["listing_id"] for item in bengaluru_listings}
+            )
         )
 
 

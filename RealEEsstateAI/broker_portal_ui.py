@@ -67,11 +67,12 @@ def _is_new_broker_map_click(
     state: MutableMapping[str, Any],
     latitude: float,
     longitude: float,
+    state_key: str = "_broker_last_map_click",
 ) -> bool:
     click = (float(latitude), float(longitude))
-    if click == state.get("_broker_last_map_click"):
+    if click == state.get(state_key):
         return False
-    state["_broker_last_map_click"] = click
+    state[state_key] = click
     return True
 
 
@@ -127,6 +128,10 @@ def _filter_broker_listings_by_query(
         if all(term in searchable_text for term in terms):
             matches.append(listing)
     return matches
+
+
+def _set_broker_listing_search_mode(mode: str) -> None:
+    st.session_state["_broker_listing_search_mode"] = mode
 
 
 def _get_photo_bytes(photo_rel_path: str) -> bytes | None:
@@ -378,11 +383,16 @@ def _render_publish_form(
         zoom_start=15,
         control_scale=True,
     )
-    folium.TileLayer("OpenStreetMap", name="Street Map").add_to(broker_leaflet_map)
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         attr="Tiles © Esri",
         name="Satellite Imagery",
+        show=True,
+    ).add_to(broker_leaflet_map)
+    folium.TileLayer(
+        "OpenStreetMap",
+        name="Street Map",
+        show=False,
     ).add_to(broker_leaflet_map)
 
     # Marker for the current pinned property
@@ -790,7 +800,10 @@ def _render_listings_management(usd_inr_rate: float | None, current_broker: dict
                         st.rerun()
 
                 with st.expander("Correct saved GPS location"):
-                    st.caption("Capture GPS while at the property, or enter its exact coordinates.")
+                    st.caption(
+                        "For an exact property pin, capture GPS while on-site or "
+                        "click the property's position on the satellite map."
+                    )
                     gps_data = broker_browser_geolocation(
                         key=f"broker_listing_geolocation_{listing_id}",
                         default={"status": "idle"},
@@ -824,6 +837,66 @@ def _render_listings_management(usd_inr_rate: float | None, current_broker: dict
                         st.session_state[edit_lat_key] = float(item.get("latitude", 0.0))
                     if edit_lon_key not in st.session_state:
                         st.session_state[edit_lon_key] = float(item.get("longitude", 0.0))
+
+                    edit_latitude = float(st.session_state[edit_lat_key])
+                    edit_longitude = float(st.session_state[edit_lon_key])
+                    edit_map = folium.Map(
+                        location=[edit_latitude, edit_longitude],
+                        zoom_start=17,
+                        tiles=None,
+                        control_scale=True,
+                    )
+                    folium.TileLayer(
+                        tiles=(
+                            "https://server.arcgisonline.com/ArcGIS/rest/"
+                            "services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+                        ),
+                        attr="Tiles © Esri",
+                        name="Satellite imagery",
+                        show=True,
+                    ).add_to(edit_map)
+                    folium.TileLayer(
+                        "OpenStreetMap",
+                        name="Street map",
+                        show=False,
+                    ).add_to(edit_map)
+                    folium.Marker(
+                        [edit_latitude, edit_longitude],
+                        tooltip="Saved property pin",
+                        icon=folium.Icon(color="red", icon="home", prefix="fa"),
+                    ).add_to(edit_map)
+                    edit_map_click = st_folium(
+                        edit_map,
+                        height=320,
+                        width="stretch",
+                        returned_objects=["last_clicked"],
+                        key=f"broker_listing_edit_map_{listing_id}",
+                    )
+                    if (
+                        isinstance(edit_map_click, dict)
+                        and edit_map_click.get("last_clicked")
+                    ):
+                        clicked = edit_map_click["last_clicked"]
+                        clicked_latitude = clicked.get("lat")
+                        clicked_longitude = clicked.get("lng")
+                        if (
+                            clicked_latitude is not None
+                            and clicked_longitude is not None
+                            and _is_new_broker_map_click(
+                                st.session_state,
+                                clicked_latitude,
+                                clicked_longitude,
+                                state_key=f"_broker_edit_map_click_{listing_id}",
+                            )
+                            and (
+                                abs(float(clicked_latitude) - edit_latitude) > 0.00001
+                                or abs(float(clicked_longitude) - edit_longitude) > 0.00001
+                            )
+                        ):
+                            st.session_state[edit_lat_key] = float(clicked_latitude)
+                            st.session_state[edit_lon_key] = float(clicked_longitude)
+                            st.rerun()
+
                     edit_lat_col, edit_lon_col = st.columns(2)
                     with edit_lat_col:
                         edited_lat = st.number_input(
@@ -936,9 +1009,25 @@ def render_broker_listings_in_dashboard(
         "Search broker properties by location or details",
         placeholder="Try a city, neighborhood, property type, or feature",
         key="broker_listing_location_search",
+        on_change=_set_broker_listing_search_mode,
+        args=("text",),
     ).strip()
+    nearby_search_active = (
+        st.session_state.get("_broker_listing_search_mode") == "nearby"
+    )
 
-    if search_query:
+    if nearby_search_active:
+        nearby_brokers = broker_manager.get_nearby_broker_listings(
+            target_lat,
+            target_lon,
+            radius_km=radius_km,
+        )
+        if not nearby_brokers:
+            st.info(
+                f"No active broker listings found within {radius_km:.1f} km "
+                "of this property."
+            )
+    elif search_query:
         nearby_brokers = _filter_broker_listings_by_query(
             broker_manager.get_all_broker_listings(status="Active"),
             search_query,
@@ -952,7 +1041,7 @@ def render_broker_listings_in_dashboard(
             radius_km=radius_km,
         )
 
-    if not nearby_brokers and not search_query:
+    if not nearby_brokers and not search_query and not nearby_search_active:
         st.info(f"No broker listings within {radius_km:.1f} km of the selected location. Showing all verified state broker listings below.")
         nearby_brokers = broker_manager.get_all_broker_listings(status="Active")
         for item in nearby_brokers:
@@ -962,9 +1051,9 @@ def render_broker_listings_in_dashboard(
                 item["distance_km"] = 5.0
 
     result_description = (
-        f'matching “{search_query}”'
-        if search_query
-        else f"within {radius_km:.1f} km"
+        f"within {radius_km:.1f} km"
+        if nearby_search_active or not search_query
+        else f'matching “{search_query}”'
     )
     st.caption(
         f"Found {len(nearby_brokers)} broker direct property offer(s) "
@@ -1005,9 +1094,12 @@ def render_broker_listings_in_dashboard(
             )
 
             if st.button(
-                "Search near this property",
+                "Search nearby properties",
                 key=f"broker_search_near_listing_{listing_id or listing_index}",
-                help="Use this listing's uploaded GPS coordinates as the search center.",
+                help=(
+                    "Find active broker listings within the selected search "
+                    "radius and show them on the map."
+                ),
             ):
                 try:
                     listing_latitude = float(listing["latitude"])
@@ -1037,6 +1129,10 @@ def render_broker_listings_in_dashboard(
                         st.session_state["_broker_listings_search_label"] = (
                             listing_location or "selected broker property"
                         )
+                        st.session_state["_broker_location_map_listing_key"] = (
+                            listing_id or listing_index
+                        )
+                        st.session_state["_broker_listing_search_mode"] = "nearby"
                         st.rerun()
                     else:
                         st.error(
@@ -1086,5 +1182,147 @@ def render_broker_listings_in_dashboard(
                     """,
                     unsafe_allow_html=True,
                 )
+
+            map_listing_key = listing_id or listing_index
+            if (
+                st.session_state.get("_broker_location_map_listing_key")
+                == map_listing_key
+            ):
+                try:
+                    map_latitude = float(listing["latitude"])
+                    map_longitude = float(listing["longitude"])
+                except (KeyError, TypeError, ValueError, OverflowError) as error:
+                    st.error(f"Cannot show this property's map: invalid coordinates ({error}).")
+                else:
+                    if (
+                        np.isfinite(map_latitude)
+                        and np.isfinite(map_longitude)
+                        and -90 <= map_latitude <= 90
+                        and -180 <= map_longitude <= 180
+                    ):
+                        property_map = folium.Map(
+                            location=[map_latitude, map_longitude],
+                            zoom_start=16,
+                            tiles=None,
+                            control_scale=True,
+                        )
+                        folium.TileLayer(
+                            tiles=(
+                                "https://server.arcgisonline.com/ArcGIS/rest/"
+                                "services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+                            ),
+                            attr="Tiles © Esri",
+                            name="Satellite imagery",
+                            show=True,
+                        ).add_to(property_map)
+                        folium.TileLayer(
+                            "OpenStreetMap",
+                            name="Street map",
+                            show=False,
+                        ).add_to(property_map)
+                        folium.Circle(
+                            [target_lat, target_lon],
+                            radius=radius_km * 1000,
+                            color="#10b981",
+                            weight=2,
+                            fill=True,
+                            fill_opacity=0.08,
+                            tooltip=f"Nearby search radius: {radius_km:.1f} km",
+                        ).add_to(property_map)
+                        folium.Marker(
+                            [target_lat, target_lon],
+                            tooltip=html.escape(str(listing.get("title", "Property"))),
+                            popup=folium.Popup(
+                                f"<b>{html.escape(str(listing.get('title', 'Property')))}</b><br>"
+                                f"{html.escape(str(listing.get('address', '')))}, "
+                                f"{html.escape(str(listing.get('city', '')))}<br>"
+                                f"{target_lat:.6f}, {target_lon:.6f}",
+                                max_width=320,
+                            ),
+                            icon=folium.Icon(color="red", icon="home", prefix="fa"),
+                        ).add_to(property_map)
+                        map_bounds = [[target_lat, target_lon]]
+                        for nearby_listing in nearby_brokers:
+                            try:
+                                nearby_latitude = float(nearby_listing["latitude"])
+                                nearby_longitude = float(nearby_listing["longitude"])
+                            except (KeyError, TypeError, ValueError, OverflowError):
+                                continue
+                            if (
+                                not np.isfinite(nearby_latitude)
+                                or not np.isfinite(nearby_longitude)
+                                or not -90 <= nearby_latitude <= 90
+                                or not -180 <= nearby_longitude <= 180
+                            ):
+                                continue
+                            if nearby_listing.get("listing_id") == listing_id:
+                                continue
+                            nearby_type = str(
+                                nearby_listing.get("listing_type", "Property")
+                            )
+                            marker_color = (
+                                "green"
+                                if "sale" in nearby_type.casefold()
+                                else "purple"
+                                if "rent" in nearby_type.casefold()
+                                else "blue"
+                            )
+                            nearby_title = html.escape(
+                                str(nearby_listing.get("title", "Broker property"))
+                            )
+                            nearby_address = html.escape(
+                                ", ".join(
+                                    str(value).strip()
+                                    for value in (
+                                        nearby_listing.get("address"),
+                                        nearby_listing.get("city"),
+                                    )
+                                    if value
+                                )
+                            )
+                            nearby_popup = (
+                                f"<b>{nearby_title}</b><br>"
+                                f"{html.escape(nearby_type)} · "
+                                f"{format_indian_rupees(float(nearby_listing.get('price_inr', 0)))}"
+                                f"<br>{nearby_address}<br>"
+                                f"{nearby_listing.get('distance_km', 0):.2f} km away"
+                            )
+                            folium.Marker(
+                                [nearby_latitude, nearby_longitude],
+                                tooltip=f"{nearby_type}: {nearby_title}",
+                                popup=folium.Popup(nearby_popup, max_width=320),
+                                icon=folium.Icon(
+                                    color=marker_color,
+                                    icon="home",
+                                    prefix="fa",
+                                ),
+                            ).add_to(property_map)
+                            map_bounds.append([nearby_latitude, nearby_longitude])
+                        st.caption(
+                            f"Showing {len(nearby_brokers)} active broker "
+                            f"listing(s) within {radius_km:.1f} km."
+                        )
+                        if len(map_bounds) > 1:
+                            property_map.fit_bounds(map_bounds)
+                        st.markdown("**Property location and surrounding area**")
+                        st.caption(
+                            f"Broker-uploaded location: "
+                            f"{listing.get('address', '')}, {listing.get('city', '')} "
+                            f"· {radius_km:.1f} km search radius. The pin reflects the "
+                            "broker's saved coordinates; ask the broker to update "
+                            "it if it does not mark the exact property."
+                        )
+                        st_folium(
+                            property_map,
+                            height=380,
+                            width="stretch",
+                            returned_objects=[],
+                            key=f"broker_listing_location_map_{map_listing_key}",
+                        )
+                    else:
+                        st.error(
+                            "Cannot show this property's map: coordinates are "
+                            "outside the valid range."
+                        )
 
             st.markdown("---")

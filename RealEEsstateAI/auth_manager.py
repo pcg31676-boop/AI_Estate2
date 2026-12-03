@@ -847,8 +847,8 @@ def render_user_navbar():
         unsafe_allow_html=True,
     )
 
-    nav_col1, nav_col2, nav_col3, nav_col4 = st.columns(
-        [3.2, 1, 1.15, 0.9],
+    nav_col1, nav_col2, nav_col3 = st.columns(
+        [3.2, 1, 0.9],
         gap="small",
     )
     with nav_col1:
@@ -873,9 +873,6 @@ def render_user_navbar():
             st.session_state["view_home_page"] = True
             st.rerun()
     with nav_col3:
-        if st.button("🏢 Broker", key="nav_to_broker_portal_btn", use_container_width=True, help="Open the verified broker workspace"):
-            st.switch_page("pages/1_Broker_Portal.py")
-    with nav_col4:
         if st.button("↪ Log out", key="logout_btn", use_container_width=True):
             logout_user()
 
