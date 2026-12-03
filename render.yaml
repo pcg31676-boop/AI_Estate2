@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: ai-estate-live-portal-pramod-cd3b
+    runtime: python
+    plan: free
+    rootDir: RealEEsstateAI
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.address 0.0.0.0 --server.port $PORT
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: STREAMLIT_SERVER_HEADLESS
+        value: "true"

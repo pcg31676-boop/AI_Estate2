@@ -80,6 +80,55 @@ def _city_key(value: str) -> str:
     return {"bangalore": "bengaluru", "davanagere": "davangere"}.get(normalized, normalized)
 
 
+def _filter_broker_listings_by_query(
+    listings: list[dict[str, Any]],
+    query: str,
+) -> list[dict[str, Any]]:
+    terms = query.casefold().split()
+    if not terms:
+        return list(listings)
+
+    searchable_fields = (
+        "title",
+        "headline",
+        "property_type",
+        "listing_type",
+        "address",
+        "city",
+        "state",
+        "pincode",
+        "description",
+        "furnishing",
+        "broker_name",
+        "broker_agency",
+        "area_sqft",
+        "price_inr",
+        "bedrooms",
+        "bathrooms",
+        "balconies",
+        "floor",
+        "total_floors",
+        "property_age",
+        "rera_id",
+    )
+    matches = []
+    for listing in listings:
+        searchable_text = " ".join(
+            str(listing.get(field, ""))
+            for field in searchable_fields
+        )
+        amenities = listing.get("amenities", [])
+        if isinstance(amenities, (list, tuple, set)):
+            searchable_text += " " + " ".join(str(item) for item in amenities)
+        bedrooms = listing.get("bedrooms")
+        if bedrooms is not None:
+            searchable_text += f" {bedrooms} bhk"
+        searchable_text = searchable_text.casefold()
+        if all(term in searchable_text for term in terms):
+            matches.append(listing)
+    return matches
+
+
 def _get_photo_bytes(photo_rel_path: str) -> bytes | None:
     """Read stored photo file bytes safely."""
     full_path = PHOTOS_DIR / photo_rel_path
@@ -883,9 +932,27 @@ def render_broker_listings_in_dashboard(
         unsafe_allow_html=True,
     )
 
-    nearby_brokers = broker_manager.get_nearby_broker_listings(target_lat, target_lon, radius_km=radius_km)
+    search_query = st.text_input(
+        "Search broker properties by location or details",
+        placeholder="Try a city, neighborhood, property type, or feature",
+        key="broker_listing_location_search",
+    ).strip()
 
-    if not nearby_brokers:
+    if search_query:
+        nearby_brokers = _filter_broker_listings_by_query(
+            broker_manager.get_all_broker_listings(status="Active"),
+            search_query,
+        )
+        if not nearby_brokers:
+            st.info(f"No active broker listings matched “{search_query}”.")
+    else:
+        nearby_brokers = broker_manager.get_nearby_broker_listings(
+            target_lat,
+            target_lon,
+            radius_km=radius_km,
+        )
+
+    if not nearby_brokers and not search_query:
         st.info(f"No broker listings within {radius_km:.1f} km of the selected location. Showing all verified state broker listings below.")
         nearby_brokers = broker_manager.get_all_broker_listings(status="Active")
         for item in nearby_brokers:
@@ -894,13 +961,26 @@ def render_broker_listings_in_dashboard(
             except Exception:
                 item["distance_km"] = 5.0
 
-    st.caption(f"Found {len(nearby_brokers)} broker direct property offer(s).")
+    result_description = (
+        f'matching “{search_query}”'
+        if search_query
+        else f"within {radius_km:.1f} km"
+    )
+    st.caption(
+        f"Found {len(nearby_brokers)} broker direct property offer(s) "
+        f"{result_description}."
+    )
 
     for listing_index, listing in enumerate(nearby_brokers):
         listing_id = listing.get("listing_id")
         price_val = float(listing.get("price_inr", 0))
         area_val = float(listing.get("area_sqft", 1000))
         ppsf_val = price_val / max(area_val, 1)
+        distance_badge = (
+            f"📍 {listing['distance_km']:.2f} km away"
+            if "distance_km" in listing
+            else "🔎 Search match"
+        )
 
         with st.container():
             st.markdown(
@@ -910,7 +990,7 @@ def render_broker_listings_in_dashboard(
                         <div>
                             <span style="background: #10b981; color: white; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 700; text-transform: uppercase;">🏢 Verified Broker Direct</span>
                             <span style="background: rgba(59, 130, 246, 0.2); color: #60a5fa; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 600; margin-left: 6px;">📍 Leaflet GPS Tagged</span>
-                            <span style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 600; margin-left: 6px;">{listing.get('distance_km', 0):.2f} km away</span>
+                            <span style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; font-weight: 600; margin-left: 6px;">{distance_badge}</span>
                             <h3 style="margin: 10px 0 4px 0; color: #f8fafc; font-size: 1.35rem;">{html.escape(listing.get('title', 'Property'))}</h3>
                             <div style="color: #94a3b8; font-size: 0.92rem;">📍 {html.escape(listing.get('address', ''))}, {html.escape(listing.get('city', ''))} ({listing.get('pincode', '')})</div>
                         </div>

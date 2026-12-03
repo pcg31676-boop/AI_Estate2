@@ -7,6 +7,7 @@ from unittest.mock import patch
 import broker_manager
 from broker_portal_ui import (
     _city_key,
+    _filter_broker_listings_by_query,
     _is_new_broker_map_click,
     _store_broker_pin,
     _sync_broker_pin_from_coordinate_inputs,
@@ -64,6 +65,36 @@ class BrokerLocationTests(unittest.TestCase):
     def test_city_spelling_aliases_match(self):
         self.assertEqual(_city_key("Bangalore"), _city_key("Bengaluru"))
         self.assertEqual(_city_key("Davanagere"), _city_key("Davangere"))
+
+    def test_broker_listing_search_matches_location_and_property_details(self):
+        listings = [
+            {
+                "city": "Bengaluru",
+                "address": "Whitefield",
+                "property_type": "Apartment",
+                "bedrooms": 2,
+                "amenities": ["Covered Parking"],
+            },
+            {
+                "city": "Davangere",
+                "address": "Vidyanagar",
+                "property_type": "Villa",
+                "bedrooms": 4,
+            },
+        ]
+
+        self.assertEqual(
+            _filter_broker_listings_by_query(listings, "WHITEFIELD 2 BHK"),
+            [listings[0]],
+        )
+        self.assertEqual(
+            _filter_broker_listings_by_query(listings, "covered parking"),
+            [listings[0]],
+        )
+        self.assertEqual(
+            _filter_broker_listings_by_query(listings, "no matching area"),
+            [],
+        )
 
 
 if __name__ == "__main__":

@@ -3719,9 +3719,9 @@ with nearby_tab:
 
 with broker_subtab:
     st.caption(
-        "Search broker-uploaded properties near your device. Allow location "
-        "access when your browser asks, or choose Search near this property on "
-        "a listing card."
+        "Search broker-uploaded properties near your device, or search active "
+        "broker listings by location or details below. Allow location access "
+        "when your browser asks, or choose Search near this property on a listing card."
     )
     broker_search_gps = browser_geolocation(
         key="broker_listings_search_geolocation",

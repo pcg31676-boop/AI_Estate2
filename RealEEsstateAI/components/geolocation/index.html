@@ -84,7 +84,9 @@
               request_id: Date.now()
             };
             status.textContent =
-              `Location detected (±${Math.round(position.coords.accuracy)} m).`;
+              `Location: ${position.coords.latitude.toFixed(6)}, ` +
+              `${position.coords.longitude.toFixed(6)} ` +
+              `(accuracy ±${Math.round(position.coords.accuracy)} m).`;
             publish(success);
             button.disabled = false;
           },
@@ -103,7 +105,7 @@
             publish(failure);
             button.disabled = false;
           },
-          { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+          { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 }
         );
       });
     </script>
